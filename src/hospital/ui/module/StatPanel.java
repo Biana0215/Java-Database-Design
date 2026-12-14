@@ -10,6 +10,7 @@ import hospital.ui.common.UiUtil;
 
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
@@ -31,10 +32,10 @@ import java.util.List;
  */
 public class StatPanel extends JPanel {
 
-    private static final String[] COUNT_COLUMNS = {"科室", "挂号人次"};
+    private static final String[] COUNT_COLUMNS = {"科室 / 医生", "挂号人次"};
     private static final String[] USAGE_COLUMNS = {"科室", "号源总数", "已挂数", "使用率(%)"};
     private static final String[] REFUND_COLUMNS = {"科室", "挂号数", "退号数", "退号率(%)"};
-    private static final String[] INCOME_COLUMNS = {"科室", "收费笔数", "金额（元）"};
+    private static final String[] INCOME_COLUMNS = {"科室", "收款笔数", "收款（元）"};
 
     private static final String TAB_COUNT = "挂号量统计";
     private static final String TAB_USAGE = "号源使用率";
@@ -45,6 +46,7 @@ public class StatPanel extends JPanel {
 
     private final DateSpinner fromSpinner = new DateSpinner(LocalDate.now().withDayOfMonth(1));
     private final DateSpinner toSpinner = new DateSpinner(LocalDate.now());
+    private final JCheckBox byDoctor = new JCheckBox("按医生细分");
     private final JTabbedPane tabbedPane = new JTabbedPane();
 
     private final JTable countTable = TableUtil.createReadOnlyTable(COUNT_COLUMNS);
@@ -88,10 +90,14 @@ public class StatPanel extends JPanel {
     }
 
     private JTabbedPane buildTabbedPane() {
-        tabbedPane.addTab(TAB_COUNT, wrap(countTable, "按科室统计挂号人次（含已退号）"));
-        tabbedPane.addTab(TAB_USAGE, wrap(usageTable, "号源使用率（已挂数 ÷ 号源总数，停诊号源计入分母）"));
-        tabbedPane.addTab(TAB_REFUND, wrap(refundTable, "退号数 ÷ 挂号数"));
-        tabbedPane.addTab(TAB_INCOME, wrap(incomeTable, "仅统计已收费单，按金额倒序"));
+        JPanel countPanel = new JPanel(new BorderLayout());
+        byDoctor.addActionListener(e -> reloadAll());
+        countPanel.add(byDoctor, BorderLayout.NORTH);
+        countPanel.add(wrap(countTable, "按挂号日期统计挂号人次（含已退号）"), BorderLayout.CENTER);
+        tabbedPane.addTab(TAB_COUNT, countPanel);
+        tabbedPane.addTab(TAB_USAGE, wrap(usageTable, "按出诊日期统计（已挂数 ÷ 号源总数，含停诊号源）"));
+        tabbedPane.addTab(TAB_REFUND, wrap(refundTable, "按挂号日期统计（已退号单数 ÷ 挂号单数）"));
+        tabbedPane.addTab(TAB_INCOME, wrap(incomeTable, "按收费日期统计收款总额，退款明细见日结汇总"));
         return tabbedPane;
     }
 
@@ -134,7 +140,9 @@ public class StatPanel extends JPanel {
     private void reloadCount(LocalDate from, LocalDate to, boolean[] errorShown) {
         try {
             List<Object[]> data = new ArrayList<>();
-            for (DeptCountStat stat : statsService.countRegByDept(from, to)) {
+            List<DeptCountStat> stats = byDoctor.isSelected()
+                    ? statsService.countRegByDoctor(from, to) : statsService.countRegByDept(from, to);
+            for (DeptCountStat stat : stats) {
                 data.add(new Object[]{value(stat.getDeptName()), stat.getRegCount()});
             }
             TableUtil.fillRows(countTable, data);

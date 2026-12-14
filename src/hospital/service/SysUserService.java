@@ -120,6 +120,23 @@ public class SysUserService {
         }
     }
 
+    public void rename(int userId, String username) {
+        String updated = requireText(username, "用户名不能为空");
+        if (updated.getBytes(StandardCharsets.UTF_8).length > 30) {
+            throw new BusinessException("用户名不能超过 30 字节");
+        }
+        try (Connection conn = DBUtil.getConnection()) {
+            if (!userDao.updateUsername(conn, userId, updated)) {
+                throw new BusinessException("用户不存在");
+            }
+        } catch (SQLException e) {
+            if (isUniqueViolation(e)) {
+                throw new BusinessException("该用户名已存在", e);
+            }
+            throw new BusinessException("修改用户名失败：" + e.getMessage(), e);
+        }
+    }
+
     /**
      * 启用或停用账号，status 只允许“启用/停用”。
      */

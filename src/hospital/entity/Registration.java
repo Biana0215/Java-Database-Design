@@ -27,6 +27,11 @@ public class Registration {
 
     // 挂号费快照，对应 registration.reg_fee
     private BigDecimal regFee;
+    private BigDecimal baseRegFee;
+    private String feeAdjustReason;
+    private String refundOperatorName;
+    private BigDecimal chargedAmount;
+    private String chargeStatus;
 
     // 挂号单状态（已挂号/已就诊/已退号），对应 registration.status
     private String status;
@@ -93,6 +98,26 @@ public class Registration {
     public BigDecimal getRegFee() { return regFee; }
 
     public void setRegFee(BigDecimal regFee) { this.regFee = regFee; }
+
+    public BigDecimal getBaseRegFee() { return baseRegFee; }
+
+    public void setBaseRegFee(BigDecimal baseRegFee) { this.baseRegFee = baseRegFee; }
+
+    public String getFeeAdjustReason() { return feeAdjustReason; }
+
+    public void setFeeAdjustReason(String feeAdjustReason) { this.feeAdjustReason = feeAdjustReason; }
+
+    public String getRefundOperatorName() { return refundOperatorName; }
+
+    public void setRefundOperatorName(String refundOperatorName) { this.refundOperatorName = refundOperatorName; }
+
+    public BigDecimal getChargedAmount() { return chargedAmount; }
+
+    public void setChargedAmount(BigDecimal chargedAmount) { this.chargedAmount = chargedAmount; }
+
+    public String getChargeStatus() { return chargeStatus; }
+
+    public void setChargeStatus(String chargeStatus) { this.chargeStatus = chargeStatus; }
 
     public String getStatus() { return status; }
 

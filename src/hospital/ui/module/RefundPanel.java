@@ -38,7 +38,8 @@ public class RefundPanel extends JPanel {
 
     private static final String[] COLUMNS = {"挂号单号", "患者", "医生", "就诊日期", "时段",
             "挂号费", "状态", "挂号时间"};
-    private static final String[] STATUS_OPTIONS = {"已挂号", "已就诊", "已退号", "全部"};
+    private static final String STOPPED_PENDING = "停诊待处理";
+    private static final String[] STATUS_OPTIONS = {"已挂号", STOPPED_PENDING, "已就诊", "已退号", "全部"};
     private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
     private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private static final String ALL = "全部";
@@ -115,6 +116,10 @@ public class RefundPanel extends JPanel {
                 updateButtons();
             }
         });
+        statusCombo.addActionListener(e -> {
+            dateSpinner.setEnabled(!STOPPED_PENDING.equals(statusCombo.getSelectedItem()));
+            reload();
+        });
         refundButton.addActionListener(e -> doRefund());
     }
 
@@ -123,8 +128,10 @@ public class RefundPanel extends JPanel {
         String status = (String) statusCombo.getSelectedItem();
         String keyword = keywordField.getText() == null ? "" : keywordField.getText().trim();
         try {
-            List<Registration> list = registrationService.search(null, dateSpinner.getLocalDate(),
-                    null, ALL.equals(status) ? null : status);
+            List<Registration> list = STOPPED_PENDING.equals(status)
+                    ? registrationService.findStoppedPending(keyword)
+                    : registrationService.search(null, dateSpinner.getLocalDate(),
+                            null, ALL.equals(status) ? null : status);
             rows.clear();
             List<Object[]> data = new ArrayList<>();
             for (Registration registration : list) {
@@ -171,12 +178,12 @@ public class RefundPanel extends JPanel {
                 + "医生：" + value(registration.getDoctorName()) + "\n"
                 + "就诊：" + format(registration.getWorkDate()) + " " + value(registration.getPeriod()) + "\n"
                 + "挂号费：" + money(registration.getRegFee()) + " 元\n"
-                + "退号后号源将释放，已收费的将同步退费。";
+                + "正常排班恢复号源，停诊排班保持停用。已收费单同步登记退费。";
         if (!UiUtil.confirm(this, message)) {
             return;
         }
 
-        String reason = JOptionPane.showInputDialog(this, "请输入退号原因（可留空）：",
+        String reason = JOptionPane.showInputDialog(this, "请输入退号原因：",
                 "退号原因", JOptionPane.PLAIN_MESSAGE);
         if (reason == null) {
             return;
@@ -185,7 +192,7 @@ public class RefundPanel extends JPanel {
 
         try {
             registrationService.refund(registration.getRegId(), operatorId,
-                    reasonText.isEmpty() ? null : reasonText);
+                    reasonText);
             UiUtil.info(this, "退号成功，挂号单号 " + registration.getRegId());
             reload();
         } catch (Exception e) {
@@ -195,7 +202,9 @@ public class RefundPanel extends JPanel {
     }
 
     private void updateButtons() {
-        refundButton.setEnabled(selectedRegistration() != null);
+        Registration registration = selectedRegistration();
+        refundButton.setEnabled(registration != null && STATUS_REGISTERED.equals(registration.getStatus())
+                && registration.getWorkDate() != null && !registration.getWorkDate().isBefore(LocalDate.now()));
     }
 
     private Registration selectedRegistration() {

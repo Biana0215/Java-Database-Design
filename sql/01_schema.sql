@@ -43,12 +43,15 @@ CREATE TABLE public.patient (
 CREATE TABLE public.schedule (
     schedule_id SERIAL PRIMARY KEY,
     doctor_id INT NOT NULL REFERENCES public.doctor (doctor_id) ON DELETE RESTRICT,
+    dept_id INT NOT NULL REFERENCES public.dept (dept_id) ON DELETE RESTRICT,
     work_date DATE NOT NULL,
     period VARCHAR(20) NOT NULL CHECK (period IN ('上午', '下午')),
     slot_total INT NOT NULL CHECK (slot_total > 0),
     status VARCHAR(20) DEFAULT '正常' CHECK (status IN ('正常', '停诊')),
     CONSTRAINT uq_schedule_doctor_date_period UNIQUE (doctor_id, work_date, period)
 );
+
+CREATE INDEX idx_schedule_dept_date ON public.schedule (dept_id, work_date);
 
 CREATE TABLE public.slot (
     slot_id SERIAL PRIMARY KEY,
@@ -63,16 +66,26 @@ CREATE INDEX idx_slot_schedule_status ON public.slot (schedule_id, status);
 CREATE TABLE public.registration (
     reg_id SERIAL PRIMARY KEY,
     patient_id INT NOT NULL REFERENCES public.patient (patient_id) ON DELETE RESTRICT,
-    slot_id INT NOT NULL UNIQUE REFERENCES public.slot (slot_id) ON DELETE RESTRICT,
+    slot_id INT NOT NULL REFERENCES public.slot (slot_id) ON DELETE RESTRICT,
     reg_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     reg_type VARCHAR(20) NOT NULL CHECK (reg_type IN ('普通', '专家')),
     reg_fee NUMERIC(8,2) NOT NULL,
-    status VARCHAR(20) DEFAULT '已挂号' CHECK (status IN ('已挂号', '已就诊', '已退号')),
+    status VARCHAR(20) NOT NULL DEFAULT '已挂号' CHECK (status IN ('已挂号', '已就诊', '已退号')),
     operator_id INT,
     refund_time TIMESTAMP,
-    refund_reason VARCHAR(200)
+    refund_reason VARCHAR(200),
+    refund_operator_id INT,
+    base_reg_fee NUMERIC(8,2),
+    fee_adjust_reason VARCHAR(200),
+    CONSTRAINT ck_registration_fee_audit CHECK (
+        (fee_adjust_reason IS NULL AND (base_reg_fee IS NULL OR base_reg_fee = reg_fee))
+        OR (fee_adjust_reason IS NOT NULL AND base_reg_fee IS NOT NULL AND base_reg_fee <> reg_fee)
+    )
 );
 
+CREATE UNIQUE INDEX uq_registration_active_slot ON public.registration (slot_id)
+    WHERE status IN ('已挂号', '已就诊');
+CREATE INDEX idx_reg_slot ON public.registration (slot_id);
 CREATE INDEX idx_reg_patient ON public.registration (patient_id);
 CREATE INDEX idx_reg_time ON public.registration (reg_time);
 CREATE INDEX idx_reg_status ON public.registration (status);
@@ -99,6 +112,9 @@ CREATE TABLE public.sys_user (
 
 ALTER TABLE public.registration ADD CONSTRAINT fk_registration_operator
     FOREIGN KEY (operator_id) REFERENCES public.sys_user (user_id);
+
+ALTER TABLE public.registration ADD CONSTRAINT fk_registration_refund_operator
+    FOREIGN KEY (refund_operator_id) REFERENCES public.sys_user (user_id);
 
 ALTER TABLE public.charge ADD CONSTRAINT fk_charge_operator
     FOREIGN KEY (operator_id) REFERENCES public.sys_user (user_id);

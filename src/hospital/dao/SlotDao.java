@@ -115,12 +115,13 @@ public class SlotDao {
     }
 
     /**
-     * 条件释放号源：仅当 status='已挂' 时改回 '可挂'，返回是否至少更新一行。
+     * 条件释放号源：正常排班恢复可挂，停诊排班保持停用，返回是否至少更新一行。
      */
-    public boolean markFree(Connection conn, int slotId) throws SQLException {
-        String sql = "update slot set status='可挂' where slot_id=? and status='已挂'";
+    public boolean release(Connection conn, int slotId, boolean stopped) throws SQLException {
+        String sql = "update slot set status=? where slot_id=? and status='已挂'";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setInt(1, slotId);
+            ps.setString(1, stopped ? "停用" : "可挂");
+            ps.setInt(2, slotId);
             return ps.executeUpdate() > 0;
         }
     }

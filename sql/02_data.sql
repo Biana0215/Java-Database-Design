@@ -69,11 +69,11 @@ ORDER BY g.n;
 
 -- 40 位医生各排一班，前 20 位各加一班；张明远有当天及次日排班。
 WITH ranked_doctors AS (
-    SELECT doctor_id, ROW_NUMBER() OVER (ORDER BY doctor_id) AS doctor_no
+    SELECT doctor_id, dept_id, ROW_NUMBER() OVER (ORDER BY doctor_id) AS doctor_no
     FROM public.doctor
 )
-INSERT INTO public.schedule (doctor_id, work_date, period, slot_total, status)
-SELECT d.doctor_id,
+INSERT INTO public.schedule (doctor_id, dept_id, work_date, period, slot_total, status)
+SELECT d.doctor_id, d.dept_id,
        CURRENT_DATE + CASE WHEN g.n = 1 THEN 0 WHEN g.n = 41 THEN 1 ELSE MOD(g.n - 1, 5) - 2 END,
        CASE WHEN g.n <= 40 THEN '上午' ELSE '下午' END,
        30,
@@ -122,12 +122,14 @@ examples AS (
     FROM candidates AS c
 )
 INSERT INTO public.registration
-    (patient_id, slot_id, reg_time, reg_type, reg_fee, status, operator_id, refund_time, refund_reason)
+    (patient_id, slot_id, reg_time, reg_type, reg_fee, status, operator_id, refund_time, refund_reason, base_reg_fee, refund_operator_id)
 SELECT p.patient_id, e.slot_id, e.booked_at,
        CASE WHEN e.title IN ('主任医师', '副主任医师') THEN '专家' ELSE '普通' END,
        e.reg_fee, e.reg_status, u.user_id,
        CASE WHEN e.reg_status = '已退号' THEN CURRENT_TIMESTAMP END,
-       CASE WHEN e.reg_status = '已退号' THEN '行程调整' END
+       CASE WHEN e.reg_status = '已退号' THEN '行程调整' END,
+       e.reg_fee,
+       CASE WHEN e.reg_status = '已退号' THEN u.user_id END
 FROM examples AS e
 JOIN patients AS p ON p.patient_no = 1 + MOD(e.sample_no - 1, 300)
 -- 每三张挂号单依次分配给 guahao、guahao、guahao2。

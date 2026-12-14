@@ -1,5 +1,6 @@
 package hospital.dao;
 
+import hospital.entity.stat.DailyPaymentStat;
 import hospital.entity.stat.DeptCountStat;
 import hospital.entity.stat.IncomeStat;
 import hospital.entity.stat.RateStat;
@@ -27,14 +28,13 @@ import java.util.List;
 public class StatsDao {
 
     /**
-     * 各科室挂号量：科室左连接医生→排班→号源→挂号，统计挂号数（含已退号），按数量倒序。
+     * 各科室挂号量：科室按排班记录的科室连接排班→号源→挂号，统计挂号数（含已退号），按数量倒序。
      */
     public List<DeptCountStat> countRegByDept(Connection conn, LocalDate from, LocalDate to)
             throws SQLException {
         String sql = "select d.dept_name as dept_name, count(r.reg_id) as reg_count "
                 + "from dept d "
-                + "left join doctor doc on doc.dept_id = d.dept_id "
-                + "left join schedule s on s.doctor_id = doc.doctor_id "
+                + "left join schedule s on s.dept_id = d.dept_id "
                 + "left join slot sl on sl.schedule_id = s.schedule_id "
                 + "left join registration r on r.slot_id = sl.slot_id "
                 + "    and r.reg_time >= ? and r.reg_time < ? "
@@ -54,6 +54,31 @@ public class StatsDao {
         }
     }
 
+    public List<DeptCountStat> countRegByDoctor(Connection conn, LocalDate from, LocalDate to)
+            throws SQLException {
+        String sql = "select d.dept_name, doc.doctor_name, doc.doctor_id, count(r.reg_id) as reg_count "
+                + "from schedule s join dept d on d.dept_id = s.dept_id "
+                + "join doctor doc on doc.doctor_id = s.doctor_id "
+                + "left join slot sl on sl.schedule_id = s.schedule_id "
+                + "left join registration r on r.slot_id = sl.slot_id "
+                + "and r.reg_time >= ? and r.reg_time < ? "
+                + "group by d.dept_name, doc.doctor_id, doc.doctor_name "
+                + "order by d.dept_name, count(r.reg_id) desc, doc.doctor_id";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setTimestamp(1, startOfDay(from));
+            ps.setTimestamp(2, startOfNextDay(to));
+            try (ResultSet rs = ps.executeQuery()) {
+                List<DeptCountStat> result = new ArrayList<>();
+                while (rs.next()) {
+                    String label = rs.getString("dept_name") + " / " + rs.getString("doctor_name")
+                            + "（" + rs.getInt("doctor_id") + "）";
+                    result.add(new DeptCountStat(label, rs.getInt("reg_count")));
+                }
+                return result;
+            }
+        }
+    }
+
     /**
      * 各科室号源使用率：total 为出诊日期在区间内的号源总数（含停用），
      * hit 为状态为“已挂”的号源数，rate = hit / total * 100。
@@ -67,8 +92,7 @@ public class StatsDao {
                 + "count(sl.slot_id) as total_count, "
                 + "sum(case when sl.status = '已挂' then 1 else 0 end) as hit_count "
                 + "from dept d "
-                + "left join doctor doc on doc.dept_id = d.dept_id "
-                + "left join schedule s on s.doctor_id = doc.doctor_id "
+                + "left join schedule s on s.dept_id = d.dept_id "
                 + "    and s.work_date >= ? and s.work_date < ? "
                 + "left join slot sl on sl.schedule_id = s.schedule_id "
                 + "group by d.dept_id, d.dept_name "
@@ -98,8 +122,7 @@ public class StatsDao {
                 + "count(r.reg_id) as total_count, "
                 + "sum(case when r.status = '已退号' then 1 else 0 end) as hit_count "
                 + "from dept d "
-                + "left join doctor doc on doc.dept_id = d.dept_id "
-                + "left join schedule s on s.doctor_id = doc.doctor_id "
+                + "left join schedule s on s.dept_id = d.dept_id "
                 + "left join slot sl on sl.schedule_id = s.schedule_id "
                 + "left join registration r on r.slot_id = sl.slot_id "
                 + "    and r.reg_time >= ? and r.reg_time < ? "
@@ -122,7 +145,7 @@ public class StatsDao {
     }
 
     /**
-     * 各科室收入：只统计 charge.status='已收费' 的收费单，
+     * 各科室收入：按原收费时间汇总收款额，后来退款仍保留原收款，
      * 金额为 SUM(amount)，笔数为收费单条数，按金额倒序。
      */
     public List<IncomeStat> incomeByDept(Connection conn, LocalDate from, LocalDate to)
@@ -131,11 +154,10 @@ public class StatsDao {
                 + "coalesce(sum(c.amount), 0) as total_amount, "
                 + "count(c.charge_id) as charge_count "
                 + "from dept d "
-                + "left join doctor doc on doc.dept_id = d.dept_id "
-                + "left join schedule s on s.doctor_id = doc.doctor_id "
+                + "left join schedule s on s.dept_id = d.dept_id "
                 + "left join slot sl on sl.schedule_id = s.schedule_id "
                 + "left join registration r on r.slot_id = sl.slot_id "
-                + "left join charge c on c.reg_id = r.reg_id and c.status = '已收费' "
+                + "left join charge c on c.reg_id = r.reg_id "
                 + "    and c.pay_time >= ? and c.pay_time < ? "
                 + "group by d.dept_id, d.dept_name "
                 + "order by coalesce(sum(c.amount), 0) desc, d.dept_name";
@@ -156,38 +178,36 @@ public class StatsDao {
         }
     }
 
-    /**
-     * 某日按支付方式汇总：已收费计正、已退费计负，笔数为该方式当日的收费单条数，
-     * 时间维度取收费时间 pay_time。
-     */
-    public List<IncomeStat> dailySummary(Connection conn, LocalDate date) throws SQLException {
+    /** 收费和退费分别按各自发生时间归入日结。 */
+    public List<DailyPaymentStat> dailySummary(Connection conn, LocalDate date) throws SQLException {
         String sql = "select coalesce(pay_method, '未填写') as label, "
-                + "coalesce(sum(case when status = '已收费' then amount else -amount end), 0) as total_amount, "
-                + "count(*) as charge_count "
-                + "from charge "
+                + "sum(case when is_refund=0 then 1 else 0 end) as payment_count, "
+                + "sum(case when is_refund=0 then amount else 0 end) as payment_amount, "
+                + "sum(case when is_refund=1 then 1 else 0 end) as refund_count, "
+                + "sum(case when is_refund=1 then amount else 0 end) as refund_amount "
+                + "from (select pay_method, amount, 0 as is_refund from charge "
                 + "where pay_time >= ? and pay_time < ? "
-                + "group by coalesce(pay_method, '未填写') "
-                + "order by coalesce(pay_method, '未填写')";
+                + "union all select pay_method, amount, 1 as is_refund from charge "
+                + "where status='已退费' and refund_time >= ? and refund_time < ?) events "
+                + "group by coalesce(pay_method, '未填写') order by label";
 
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setTimestamp(1, startOfDay(date));
             ps.setTimestamp(2, startOfNextDay(date));
+            ps.setTimestamp(3, startOfDay(date));
+            ps.setTimestamp(4, startOfNextDay(date));
             try (ResultSet rs = ps.executeQuery()) {
-                List<IncomeStat> result = new ArrayList<>();
+                List<DailyPaymentStat> result = new ArrayList<>();
                 while (rs.next()) {
-                    BigDecimal amount = rs.getBigDecimal("total_amount");
-                    result.add(new IncomeStat(rs.getString("label"),
-                            amount == null ? BigDecimal.ZERO : amount,
-                            rs.getInt("charge_count")));
+                    result.add(new DailyPaymentStat(rs.getString("label"),
+                            rs.getInt("payment_count"), rs.getBigDecimal("payment_amount"),
+                            rs.getInt("refund_count"), rs.getBigDecimal("refund_amount")));
                 }
                 return result;
             }
         }
     }
 
-    /**
-     * 百分比：保留 1 位小数，分母为 0 时返回 0.0。
-     */
     private static double rateOf(int hit, int total) {
         if (total <= 0) {
             return 0.0;

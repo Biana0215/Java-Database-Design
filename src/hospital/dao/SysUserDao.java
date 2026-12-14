@@ -91,6 +91,14 @@ public class SysUserDao {
     /**
      * 按 user_id 修改用户状态（启用/停用），返回是否至少更新一行。
      */
+    public boolean updateUsername(Connection conn, int userId, String username) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("update sys_user set username=? where user_id=?")) {
+            ps.setString(1, username);
+            ps.setInt(2, userId);
+            return ps.executeUpdate() == 1;
+        }
+    }
+
     public boolean updateStatus(Connection conn, int userId, String status) throws SQLException {
         String sql = "update sys_user set status=? where user_id=?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {

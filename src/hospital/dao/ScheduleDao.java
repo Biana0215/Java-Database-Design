@@ -8,7 +8,6 @@ import java.sql.Date;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Types;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -25,10 +24,10 @@ public class ScheduleDao {
      */
     public List<Schedule> findByDeptAndDate(Connection conn, int deptId, LocalDate date)
             throws SQLException {
-        String sql = "select s.schedule_id, s.doctor_id, s.work_date, s.period, "
+        String sql = "select s.schedule_id, s.doctor_id, s.dept_id, s.work_date, s.period, "
                 + "s.slot_total, s.status, d.doctor_name "
                 + "from schedule s join doctor d on s.doctor_id=d.doctor_id "
-                + "where d.dept_id=? and s.work_date=? "
+                + "where s.dept_id=? and s.work_date=? "
                 + "order by case when s.period='上午' then 0 else 1 end, s.doctor_id";
         List<Schedule> list = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -47,7 +46,7 @@ public class ScheduleDao {
      * 查询指定医生的全部排班，回填 doctor_name，按 work_date 倒序返回。
      */
     public List<Schedule> findByDoctor(Connection conn, int doctorId) throws SQLException {
-        String sql = "select s.schedule_id, s.doctor_id, s.work_date, s.period, "
+        String sql = "select s.schedule_id, s.doctor_id, s.dept_id, s.work_date, s.period, "
                 + "s.slot_total, s.status, d.doctor_name "
                 + "from schedule s join doctor d on s.doctor_id=d.doctor_id "
                 + "where s.doctor_id=? "
@@ -68,10 +67,22 @@ public class ScheduleDao {
      * 按主键查询排班，回填 doctor_name，不存在时返回 null。
      */
     public Schedule findById(Connection conn, int scheduleId) throws SQLException {
-        String sql = "select s.schedule_id, s.doctor_id, s.work_date, s.period, "
+        String sql = "select s.schedule_id, s.doctor_id, s.dept_id, s.work_date, s.period, "
                 + "s.slot_total, s.status, d.doctor_name "
                 + "from schedule s join doctor d on s.doctor_id=d.doctor_id "
                 + "where s.schedule_id=?";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, scheduleId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? mapRow(rs) : null;
+            }
+        }
+    }
+
+    /** 业务写入先锁住排班，再检查单据与号源。锁随事务释放。 */
+    public Schedule lockById(Connection conn, int scheduleId) throws SQLException {
+        String sql = "select schedule_id, doctor_id, dept_id, work_date, period, slot_total, status, "
+                + "null as doctor_name from schedule where schedule_id=? for update";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, scheduleId);
             try (ResultSet rs = ps.executeQuery()) {
@@ -101,18 +112,15 @@ public class ScheduleDao {
      * 新增排班，使用 RETURNING schedule_id 取回数据库生成的主键。
      */
     public int insert(Connection conn, Schedule schedule) throws SQLException {
-        String sql = "insert into schedule (doctor_id, work_date, period, slot_total, status) "
-                + "values (?, ?, ?, ?, ?) returning schedule_id";
+        String sql = "insert into schedule (doctor_id, dept_id, work_date, period, slot_total, status) "
+                + "values (?, ?, ?, ?, ?, ?) returning schedule_id";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, schedule.getDoctorId());
-            if (schedule.getWorkDate() == null) {
-                ps.setNull(2, Types.DATE);
-            } else {
-                ps.setDate(2, Date.valueOf(schedule.getWorkDate()));
-            }
-            ps.setString(3, schedule.getPeriod());
-            ps.setInt(4, schedule.getSlotTotal());
-            ps.setString(5, schedule.getStatus());
+            ps.setInt(2, schedule.getDeptId());
+            ps.setDate(3, Date.valueOf(schedule.getWorkDate()));
+            ps.setString(4, schedule.getPeriod());
+            ps.setInt(5, schedule.getSlotTotal());
+            ps.setString(6, schedule.getStatus());
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getInt(1) : 0;
             }
@@ -138,6 +146,7 @@ public class ScheduleDao {
         Schedule schedule = new Schedule();
         schedule.setScheduleId(rs.getInt("schedule_id"));
         schedule.setDoctorId(rs.getInt("doctor_id"));
+        schedule.setDeptId(rs.getInt("dept_id"));
         schedule.setWorkDate(DBUtil.toLocalDate(rs, "work_date"));
         schedule.setPeriod(rs.getString("period"));
         schedule.setSlotTotal(rs.getInt("slot_total"));

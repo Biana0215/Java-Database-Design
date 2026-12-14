@@ -1,6 +1,7 @@
 package hospital.service;
 
 import hospital.dao.StatsDao;
+import hospital.entity.stat.DailyPaymentStat;
 import hospital.entity.stat.DeptCountStat;
 import hospital.entity.stat.IncomeStat;
 import hospital.entity.stat.RateStat;
@@ -28,6 +29,17 @@ public class StatsService {
         checkRange(start, end);
         try (Connection conn = DBUtil.getConnection()) {
             return statsDao.countRegByDept(conn, start, end);
+        } catch (SQLException e) {
+            throw new BusinessException("统计科室挂号量失败：" + e.getMessage(), e);
+        }
+    }
+
+    public List<DeptCountStat> countRegByDoctor(LocalDate from, LocalDate to) {
+        LocalDate start = defaultFrom(from);
+        LocalDate end = defaultTo(to);
+        checkRange(start, end);
+        try (Connection conn = DBUtil.getConnection()) {
+            return statsDao.countRegByDoctor(conn, start, end);
         } catch (SQLException e) {
             throw new BusinessException("统计科室挂号量失败：" + e.getMessage(), e);
         }
@@ -78,7 +90,7 @@ public class StatsService {
     /**
      * 某日按支付方式汇总，已收费计正、已退费计负，供日结面板使用。
      */
-    public List<IncomeStat> dailySummary(LocalDate date) {
+    public List<DailyPaymentStat> dailySummary(LocalDate date) {
         LocalDate target = date == null ? LocalDate.now() : date;
         try (Connection conn = DBUtil.getConnection()) {
             return statsDao.dailySummary(conn, target);

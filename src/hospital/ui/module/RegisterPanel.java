@@ -7,6 +7,7 @@ import hospital.entity.Registration;
 import hospital.entity.Schedule;
 import hospital.entity.Slot;
 import hospital.entity.SysUser;
+import hospital.service.BookingDeadline;
 import hospital.service.DeptService;
 import hospital.service.DoctorService;
 import hospital.service.PatientService;
@@ -21,13 +22,16 @@ import hospital.ui.common.UiUtil;
 import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
 import javax.swing.JTable;
+import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingConstants;
 import javax.swing.table.DefaultTableCellRenderer;
@@ -91,6 +95,7 @@ public class RegisterPanel extends JPanel {
     private final List<Registration> regRows = new ArrayList<>();
 
     private Patient currentPatient;
+    private final JCheckBox queryCurrentPatient = new JCheckBox("只查上方选中的患者");
     private BigDecimal currentFee;
 
     private boolean fillingDept;
@@ -192,9 +197,13 @@ public class RegisterPanel extends JPanel {
         bar.add(queryDoctorCombo);
         bar.add(new JLabel("状态："));
         bar.add(queryStatusCombo);
+        bar.add(queryCurrentPatient);
         JButton queryButton = new JButton("查询");
         queryButton.addActionListener(e -> reloadRegs());
         bar.add(queryButton);
+        JButton detailButton = new JButton("单据明细");
+        detailButton.addActionListener(e -> showRegistrationDetails());
+        bar.add(detailButton);
         panel.add(bar, BorderLayout.NORTH);
 
         JScrollPane scrollPane = new JScrollPane(regTable);
@@ -375,6 +384,10 @@ public class RegisterPanel extends JPanel {
                 remainLabel.setText("该排班已停诊");
                 return;
             }
+            if (!BookingDeadline.isOpen(date, period, LocalDateTime.now())) {
+                remainLabel.setText("已截止挂号（" + BookingDeadline.cutoffFor(period) + "）");
+                return;
+            }
             List<Slot> slots = slotService.listAvailable(target.getScheduleId());
             for (Slot slot : slots) {
                 slotCombo.addItem(new SlotItem(slot.getSlotId(), "序号 " + slot.getSeqNo()));
@@ -382,8 +395,7 @@ public class RegisterPanel extends JPanel {
             if (slots.isEmpty()) {
                 slotCombo.setSelectedIndex(-1);
             }
-            int remain = slotService.countAvailable(target.getScheduleId());
-            remainLabel.setText("剩余 " + remain + " 个");
+            remainLabel.setText("剩余 " + slots.size() + " 个");
         } catch (Exception e) {
             UiUtil.showException(this, e);
         }
@@ -406,19 +418,56 @@ public class RegisterPanel extends JPanel {
             return;
         }
 
+        LocalDate date = dateSpinner.getLocalDate();
+        String period = (String) periodCombo.getSelectedItem();
+        if (!BookingDeadline.isOpen(date, period, LocalDateTime.now())) {
+            reloadSlots();
+            UiUtil.warn(this, "该排班已截止挂号");
+            return;
+        }
+        BigDecimal feeOverride = null;
+        String adjustmentReason = null;
+        if ("管理员".equals(Session.getRole())) {
+            String amount = JOptionPane.showInputDialog(this, "本单挂号费（留空使用医生配置价）",
+                    currentFee == null ? "" : money(currentFee));
+            if (amount == null) {
+                return;
+            }
+            if (!amount.isBlank()) {
+                String entered = amount.trim();
+                if (!entered.matches("[0-9]{1,6}(\\.[0-9]{1,2})?") || new BigDecimal(entered).signum() <= 0) {
+                    UiUtil.warn(this, "请输入 0.01 至 999999.99 元之间的金额，最多两位小数");
+                    return;
+                }
+                BigDecimal selectedFee = new BigDecimal(entered);
+                if (currentFee == null || selectedFee.compareTo(currentFee) != 0) {
+                    adjustmentReason = JOptionPane.showInputDialog(this, "请输入改价原因");
+                    if (adjustmentReason == null) {
+                        return;
+                    }
+                    if (adjustmentReason.isBlank()) {
+                        UiUtil.warn(this, "请填写改价原因");
+                        return;
+                    }
+                    feeOverride = selectedFee;
+                }
+            }
+        }
+        BigDecimal confirmedFee = feeOverride == null ? currentFee : feeOverride;
         String message = "确认为以下患者挂号？\n"
                 + "患者：" + value(currentPatient.getPatientName())
                 + "（" + value(currentPatient.getIdCard()) + "）\n"
                 + "医生：" + (doctor == null ? "" : doctor.label) + "\n"
                 + "就诊：" + format(dateSpinner.getLocalDate()) + " "
                 + periodCombo.getSelectedItem() + " " + slot.label + "\n"
-                + "挂号费：" + (currentFee == null ? "—" : money(currentFee)) + " 元";
+                + "挂号费：" + (confirmedFee == null ? "—" : money(confirmedFee)) + " 元";
         if (!UiUtil.confirm(this, message)) {
             return;
         }
 
         try {
-            int regId = registrationService.register(currentPatient.getPatientId(), slot.slotId, operatorId);
+            int regId = registrationService.register(currentPatient.getPatientId(), slot.slotId, operatorId,
+                    feeOverride, adjustmentReason);
             UiUtil.info(this, "挂号成功，挂号单号 " + regId);
             slotCombo.setSelectedIndex(-1);
             reloadSlots();
@@ -426,7 +475,43 @@ public class RegisterPanel extends JPanel {
         } catch (Exception e) {
             UiUtil.error(this, e.getMessage() == null || e.getMessage().trim().isEmpty()
                     ? "挂号失败，请稍后重试" : e.getMessage());
+            reloadSlots();
         }
+    }
+
+    private void showRegistrationDetails() {
+        int index = TableUtil.getSelectedRowModelIndex(regTable);
+        if (index < 0 || index >= regRows.size()) {
+            UiUtil.warn(this, "请先选中一张挂号单");
+            return;
+        }
+        try {
+            Registration registration = registrationService.get(regRows.get(index).getRegId());
+            String details = "挂号单号：" + registration.getRegId()
+                    + "\n医生配置价：" + auditAmount(registration.getBaseRegFee())
+                    + "\n挂号单金额：" + auditAmount(registration.getRegFee())
+                    + "\n改价原因：" + (registration.getFeeAdjustReason() == null
+                            ? "无记录" : registration.getFeeAdjustReason())
+                    + "\n收款金额：" + (registration.getChargedAmount() == null
+                            ? "未收费" : money(registration.getChargedAmount()) + " 元（" + registration.getChargeStatus() + "）");
+            if ("已退号".equals(registration.getStatus())) {
+                details += "\n退号办理人：" + (registration.getRefundOperatorName() == null
+                            ? "历史记录未登记" : registration.getRefundOperatorName())
+                        + "\n退号时间：" + format(registration.getRefundTime())
+                        + "\n退号原因：" + value(registration.getRefundReason());
+            }
+            JTextArea content = new JTextArea(details, 10, 32);
+            content.setEditable(false);
+            content.setLineWrap(true);
+            content.setWrapStyleWord(true);
+            JOptionPane.showMessageDialog(this, new JScrollPane(content), "单据明细", JOptionPane.INFORMATION_MESSAGE);
+        } catch (Exception e) {
+            UiUtil.showException(this, e);
+        }
+    }
+
+    private static String auditAmount(BigDecimal amount) {
+        return amount == null ? "历史记录未登记" : money(amount) + " 元";
     }
 
     private void reloadRegs() {
@@ -434,7 +519,14 @@ public class RegisterPanel extends JPanel {
         Integer doctorId = doctor == null || doctor.doctorId <= 0 ? null : doctor.doctorId;
         String status = (String) queryStatusCombo.getSelectedItem();
         try {
-            List<Registration> list = registrationService.search(null,
+            if (queryCurrentPatient.isSelected() && currentPatient == null) {
+                TableUtil.clearRows(regTable);
+                regRows.clear();
+                UiUtil.warn(this, "请先从上方患者查询结果选中一人");
+                return;
+            }
+            Integer patientId = queryCurrentPatient.isSelected() ? currentPatient.getPatientId() : null;
+            List<Registration> list = registrationService.search(patientId,
                     queryDateSpinner.getLocalDate(), doctorId, ALL.equals(status) ? null : status);
             regRows.clear();
             List<Object[]> data = new ArrayList<>();

@@ -46,6 +46,7 @@ public class UserPanel extends JPanel {
 
     private final JTextField keywordField = new JTextField(12);
     private final JTable table = TableUtil.createReadOnlyTable(COLUMNS);
+    private final JButton renameButton = new JButton("修改用户名");
     private final JButton addButton = new JButton("新增用户");
     private final JButton toggleButton = new JButton("启用/停用");
     private final JButton resetButton = new JButton("重置密码");
@@ -85,6 +86,7 @@ public class UserPanel extends JPanel {
     private JPanel buildButtonBar() {
         JPanel bar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 4));
         bar.add(addButton);
+        bar.add(renameButton);
         bar.add(toggleButton);
         bar.add(resetButton);
         bar.add(refreshButton);
@@ -113,6 +115,7 @@ public class UserPanel extends JPanel {
             }
         });
         addButton.addActionListener(e -> openCreateDialog());
+        renameButton.addActionListener(e -> rename());
         toggleButton.addActionListener(e -> toggleStatus());
         resetButton.addActionListener(e -> resetPassword());
         refreshButton.addActionListener(e -> reload());
@@ -148,6 +151,23 @@ public class UserPanel extends JPanel {
         dialog.setVisible(true);
         if (dialog.isConfirmed()) {
             reload();
+        }
+    }
+
+    private void rename() {
+        SysUser user = selectedUser();
+        if (user == null) {
+            return;
+        }
+        String username = JOptionPane.showInputDialog(this, "新的登录用户名", user.getUsername());
+        if (username == null || username.trim().equals(user.getUsername())) {
+            return;
+        }
+        try {
+            userService.rename(user.getUserId(), username);
+            reload();
+        } catch (Exception e) {
+            UiUtil.showException(this, e);
         }
     }
 
@@ -220,6 +240,7 @@ public class UserPanel extends JPanel {
     private void updateButtons() {
         SysUser user = selectedUser();
         boolean selected = user != null;
+        renameButton.setEnabled(selected);
         toggleButton.setEnabled(selected);
         resetButton.setEnabled(selected);
         if (selected) {

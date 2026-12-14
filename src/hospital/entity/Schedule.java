@@ -13,6 +13,7 @@ public class Schedule {
 
     // 医生编号，对应 schedule.doctor_id
     private int doctorId;
+    private int deptId;
 
     // 出诊日期，对应 schedule.work_date
     private LocalDate workDate;
@@ -49,6 +50,10 @@ public class Schedule {
     public int getDoctorId() { return doctorId; }
 
     public void setDoctorId(int doctorId) { this.doctorId = doctorId; }
+
+    public int getDeptId() { return deptId; }
+
+    public void setDeptId(int deptId) { this.deptId = deptId; }
 
     public LocalDate getWorkDate() { return workDate; }
 

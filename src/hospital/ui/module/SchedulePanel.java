@@ -146,14 +146,15 @@ public class SchedulePanel extends JPanel {
         }
     }
 
-    /** 载入启用科室，默认选中第一个。 */
+    /** 载入科室（含停用科室，便于处理原有排班），默认选中第一个。 */
     private void loadDepts() {
         fillingDept = true;
         try {
             deptCombo.removeAllItems();
-            List<Dept> depts = deptService.listEnabled();
+            List<Dept> depts = deptService.listAll();
             for (Dept dept : depts) {
-                deptCombo.addItem(new DeptItem(dept.getDeptId(), dept.getDeptName()));
+                String label = dept.getDeptName() + ("启用".equals(dept.getStatus()) ? "" : "（已停用）");
+                deptCombo.addItem(new DeptItem(dept.getDeptId(), label));
             }
             if (deptCombo.getItemCount() > 0) {
                 deptCombo.setSelectedIndex(0);
@@ -204,6 +205,15 @@ public class SchedulePanel extends JPanel {
             UiUtil.warn(this, "请先选择科室");
             return;
         }
+        try {
+            if (!"启用".equals(deptService.get(deptId).getStatus())) {
+                UiUtil.warn(this, "科室已停用，不能新增排班");
+                return;
+            }
+        } catch (Exception e) {
+            UiUtil.showException(this, e);
+            return;
+        }
         ScheduleCreateDialog dialog = new ScheduleCreateDialog(this, deptId);
         dialog.setVisible(true);
         if (dialog.isConfirmed()) {
@@ -224,7 +234,7 @@ public class SchedulePanel extends JPanel {
         String message = "确认停诊该排班？\n"
                 + "医生：" + text(schedule.getDoctorName()) + "\n"
                 + "日期：" + format(schedule.getWorkDate()) + " " + text(schedule.getPeriod()) + "\n"
-                + "停诊后未挂号的号源将置为停用，已挂号的不受影响。";
+                + "停诊后未挂号的号源将置为停用，已挂号的单据可在退号页面的“停诊待处理”中查询。";
         if (!UiUtil.confirm(this, message)) {
             return;
         }

@@ -47,9 +47,11 @@ public class VisitPanel extends JPanel {
     private final List<Registration> rows = new ArrayList<>();
 
     private final Integer doctorId;
+    private final int operatorId;
 
     public VisitPanel() {
         SysUser user = Session.getCurrentUser();
+        this.operatorId = user == null ? 0 : user.getUserId();
         this.doctorId = user == null ? null : user.getDoctorId();
 
         setLayout(new BorderLayout(0, 8));
@@ -122,7 +124,7 @@ public class VisitPanel extends JPanel {
         try {
             // 退号单不属于当日待诊范围，故在展示层排除；先复制一份再过滤，避免影响到 Service 返回的集合
             List<Registration> list = new ArrayList<>(
-                    registrationService.findByDoctorAndDate(doctorId, dateSpinner.getLocalDate()));
+                    registrationService.findOwnByDate(operatorId, dateSpinner.getLocalDate()));
             list.removeIf(registration -> STATUS_REFUNDED.equals(registration.getStatus()));
             rows.clear();
             List<Object[]> data = new ArrayList<>();
@@ -165,7 +167,7 @@ public class VisitPanel extends JPanel {
             return;
         }
         try {
-            registrationService.markVisited(registration.getRegId());
+            registrationService.markVisited(registration.getRegId(), operatorId);
             UiUtil.info(this, "已标记为就诊");
             reload();
         } catch (Exception e) {

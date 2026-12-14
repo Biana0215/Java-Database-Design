@@ -1,8 +1,10 @@
 package hospital.service;
 
+import hospital.dao.DeptDao;
 import hospital.dao.DoctorDao;
 import hospital.dao.ScheduleDao;
 import hospital.dao.SlotDao;
+import hospital.entity.Dept;
 import hospital.entity.Doctor;
 import hospital.entity.Schedule;
 import hospital.util.DBUtil;
@@ -19,6 +21,7 @@ public class ScheduleService {
 
     private final ScheduleDao scheduleDao = new ScheduleDao();
     private final SlotDao slotDao = new SlotDao();
+    private final DeptDao deptDao = new DeptDao();
     private final DoctorDao doctorDao = new DoctorDao();
 
     /**
@@ -82,12 +85,17 @@ public class ScheduleService {
             if (!"在职".equals(doctor.getStatus())) {
                 throw new BusinessException("该医生已离职，不能排班");
             }
+            Dept dept = deptDao.findById(conn, doctor.getDeptId());
+            if (dept == null || !"启用".equals(dept.getStatus())) {
+                throw new BusinessException("科室已停用，不能新增排班");
+            }
             if (scheduleDao.existsByDoctorDatePeriod(conn, doctorId, date, periodValue)) {
                 throw new BusinessException("该医生该时段已有排班");
             }
 
             Schedule schedule = new Schedule();
             schedule.setDoctorId(doctorId);
+            schedule.setDeptId(dept.getDeptId());
             schedule.setWorkDate(date);
             schedule.setPeriod(periodValue);
             schedule.setSlotTotal(slotTotal);
@@ -133,7 +141,7 @@ public class ScheduleService {
             conn = DBUtil.getConnection();
             conn.setAutoCommit(false);
 
-            Schedule schedule = scheduleDao.findById(conn, scheduleId);
+            Schedule schedule = scheduleDao.lockById(conn, scheduleId);
             if (schedule == null) {
                 throw new BusinessException("排班不存在");
             }

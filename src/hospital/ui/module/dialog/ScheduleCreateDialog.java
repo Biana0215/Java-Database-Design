@@ -121,6 +121,10 @@ public class ScheduleCreateDialog extends JDialog {
     private void loadDoctors() {
         try {
             doctorCombo.removeAllItems();
+            if (!"启用".equals(deptService.get(deptId).getStatus())) {
+                UiUtil.warn(this, "科室已停用，不能新增排班");
+                return;
+            }
             List<Doctor> doctors = doctorService.listByDept(deptId);
             for (Doctor doctor : doctors) {
                 String label = value(doctor.getDoctorName()) + "（" + value(doctor.getTitle()) + "）";

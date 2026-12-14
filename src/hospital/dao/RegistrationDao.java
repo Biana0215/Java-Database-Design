@@ -25,12 +25,15 @@ public class RegistrationDao {
     private static final String SELECT_COLUMNS =
             "select r.reg_id, r.patient_id, r.slot_id, r.reg_time, r.reg_type, "
                     + "r.reg_fee, r.status, r.operator_id, r.refund_time, r.refund_reason, "
-                    + "p.patient_name, d.doctor_name, s.work_date, s.period "
+                    + "r.base_reg_fee, r.fee_adjust_reason, u.username as refund_operator_name, "
+                    + "p.patient_name, d.doctor_name, s.work_date, s.period, c.amount as charged_amount, c.status as charge_status "
                     + "from registration r "
                     + "join patient p on r.patient_id=p.patient_id "
                     + "join slot sl on r.slot_id=sl.slot_id "
                     + "join schedule s on sl.schedule_id=s.schedule_id "
-                    + "join doctor d on s.doctor_id=d.doctor_id";
+                    + "join doctor d on s.doctor_id=d.doctor_id "
+                    + "left join sys_user u on r.refund_operator_id=u.user_id "
+                    + "left join charge c on c.reg_id=r.reg_id";
 
     /**
      * 新增挂号单，使用 RETURNING reg_id 取回数据库生成的主键。
@@ -38,8 +41,8 @@ public class RegistrationDao {
      */
     public int insert(Connection conn, Registration registration) throws SQLException {
         String sql = "insert into registration (patient_id, slot_id, reg_time, reg_type, "
-                + "reg_fee, status, operator_id, refund_time, refund_reason) "
-                + "values (?, ?, coalesce(?, current_timestamp), ?, ?, ?, ?, ?, ?) "
+                + "reg_fee, status, operator_id, refund_time, refund_reason, base_reg_fee, fee_adjust_reason) "
+                + "values (?, ?, coalesce(?, current_timestamp), ?, ?, ?, ?, ?, ?, ?, ?) "
                 + "returning reg_id";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, registration.getPatientId());
@@ -55,6 +58,8 @@ public class RegistrationDao {
             }
             setNullableTimestamp(ps, 8, registration.getRefundTime());
             ps.setString(9, registration.getRefundReason());
+            ps.setBigDecimal(10, registration.getBaseRegFee());
+            ps.setString(11, registration.getFeeAdjustReason());
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getInt(1) : 0;
             }
@@ -114,13 +119,35 @@ public class RegistrationDao {
         return list;
     }
 
+    public List<Registration> findStoppedPending(Connection conn, LocalDate from, String keyword)
+            throws SQLException {
+        String sql = SELECT_COLUMNS + " where s.status='停诊' and r.status='已挂号'"
+                + " and s.work_date>=?"
+                + (keyword.isEmpty() ? "" : " and strpos(p.patient_name, ?) > 0")
+                + " order by s.work_date, r.reg_id limit 500";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setDate(1, Date.valueOf(from));
+            if (!keyword.isEmpty()) {
+                ps.setString(2, keyword);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                List<Registration> result = new ArrayList<>();
+                while (rs.next()) {
+                    result.add(mapRow(rs));
+                }
+                return result;
+            }
+        }
+    }
+
     /**
      * 查询指定医生、指定工作日的挂号单，联表回填展示字段，按挂号时间排序返回。
      */
     public List<Registration> findByDoctorAndDate(Connection conn, int doctorId, LocalDate date)
             throws SQLException {
         String sql = SELECT_COLUMNS
-                + " where s.doctor_id=? and s.work_date=? order by r.reg_time";
+                + " where s.doctor_id=? and s.work_date=?"
+                + " and (s.status='正常' or r.status='已就诊') order by r.reg_time";
         List<Registration> list = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, doctorId);
@@ -139,13 +166,14 @@ public class RegistrationDao {
      * 返回是否至少更新一行，false 表示状态已变化或单号不存在。
      */
     public boolean markRefunded(Connection conn, int regId,
-                                LocalDateTime refundTime, String reason) throws SQLException {
+                                LocalDateTime refundTime, String reason, int operatorId) throws SQLException {
         String sql = "update registration set status='已退号', refund_time=?, "
-                + "refund_reason=? where reg_id=? and status='已挂号'";
+                + "refund_reason=?, refund_operator_id=? where reg_id=? and status='已挂号'";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             setNullableTimestamp(ps, 1, refundTime);
             ps.setString(2, reason);
-            ps.setInt(3, regId);
+            ps.setInt(3, operatorId);
+            ps.setInt(4, regId);
             return ps.executeUpdate() > 0;
         }
     }
@@ -173,6 +201,11 @@ public class RegistrationDao {
         registration.setRegTime(DBUtil.toLocalDateTime(rs, "reg_time"));
         registration.setRegType(rs.getString("reg_type"));
         registration.setRegFee(rs.getBigDecimal("reg_fee"));
+        registration.setBaseRegFee(rs.getBigDecimal("base_reg_fee"));
+        registration.setFeeAdjustReason(rs.getString("fee_adjust_reason"));
+        registration.setRefundOperatorName(rs.getString("refund_operator_name"));
+        registration.setChargedAmount(rs.getBigDecimal("charged_amount"));
+        registration.setChargeStatus(rs.getString("charge_status"));
         registration.setStatus(rs.getString("status"));
         int operatorId = rs.getInt("operator_id");
         if (!rs.wasNull()) {

@@ -56,25 +56,20 @@ public class ChargeService {
             conn = DBUtil.getConnection();
             conn.setAutoCommit(false);
 
-            // 1. 挂号单必须存在
+            RegistrationService.requireRegistrationOperator(conn, operatorId);
+
+            // 挂号单必须存在
             Registration registration = registrationDao.findById(conn, regId);
             if (registration == null) {
                 throw new BusinessException("挂号单不存在");
             }
 
-            // 2. 只有已挂号或已就诊可收费
-            String status = registration.getStatus();
-            if (!"已挂号".equals(status) && !"已就诊".equals(status)) {
-                throw new BusinessException("该挂号单状态为"
-                        + statusText(status) + "，不能收费");
-            }
-
-            // 3. 停诊排班不能收费，避免患者交了钱却看不了病
+            // 锁住排班后校验停诊和挂号单状态
             Slot slot = slotDao.findById(conn, registration.getSlotId());
             if (slot == null) {
                 throw new BusinessException("号源或排班不存在");
             }
-            Schedule schedule = scheduleDao.findById(conn, slot.getScheduleId());
+            Schedule schedule = scheduleDao.lockById(conn, slot.getScheduleId());
             if (schedule == null) {
                 throw new BusinessException("号源或排班不存在");
             }
@@ -82,7 +77,13 @@ public class ChargeService {
                 throw new BusinessException("该排班已停诊，请先办理退号");
             }
 
-            // 4. 同一挂号单只能收费一次
+            registration = registrationDao.findById(conn, regId);
+            String status = registration.getStatus();
+            if (!"已挂号".equals(status) && !"已就诊".equals(status)) {
+                throw new BusinessException("该挂号单状态为"
+                        + statusText(status) + "，不能收费");
+            }
+
             if (chargeDao.findByRegId(conn, regId) != null) {
                 throw new BusinessException("该挂号单已收费");
             }
