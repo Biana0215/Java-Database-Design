@@ -960,7 +960,7 @@ public class RegisterPanel extends JPanel {
             setFocusPainted(false);
             setOpaque(false);
             setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-            setFont(UiTheme.numberFont(13));
+            setFont(UiTheme.titleFont(13, true));
             setPreferredSize(new Dimension(78, 38));
             addMouseListener(new java.awt.event.MouseAdapter() {
                 @Override public void mouseEntered(java.awt.event.MouseEvent e) { hover = true; repaint(); }
