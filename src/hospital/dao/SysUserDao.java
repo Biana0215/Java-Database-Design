@@ -108,6 +108,17 @@ public class SysUserDao {
         }
     }
 
+    public boolean changePassword(Connection conn, int userId, String oldHash, String newHash)
+            throws SQLException {
+        String sql = "update sys_user set pwd_hash=? where user_id=? and status='启用' and lower(pwd_hash)=?";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, newHash);
+            ps.setInt(2, userId);
+            ps.setString(3, oldHash);
+            return ps.executeUpdate() == 1;
+        }
+    }
+
     /**
      * 按 user_id 更新密码摘要，返回是否至少更新一行。
      */
@@ -117,6 +128,15 @@ public class SysUserDao {
             ps.setString(1, pwdHash);
             ps.setInt(2, userId);
             return ps.executeUpdate() > 0;
+        }
+    }
+
+    /** 试连时只核对系统表和 v1.2 关键字段，不拉取业务记录。 */
+    public void checkHospitalSchema(Connection conn) throws SQLException {
+        String sql = "select s.dept_id, r.base_reg_fee, r.fee_adjust_reason, r.refund_operator_id "
+                + "from schedule s, registration r, dept, doctor, patient, slot, charge, sys_user where 1=0";
+        try (PreparedStatement ps = conn.prepareStatement(sql); ResultSet ignored = ps.executeQuery()) {
+            // 能执行查询即表明目标库提供上述字段。
         }
     }
 

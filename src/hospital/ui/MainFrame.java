@@ -1,6 +1,7 @@
 package hospital.ui;
 
 import hospital.entity.SysUser;
+import hospital.service.DatabaseConfigService;
 import hospital.ui.common.UiTheme;
 import hospital.ui.module.*;
 
@@ -22,6 +23,7 @@ import java.awt.Color;
 import java.awt.Component;
 import java.awt.Cursor;
 import java.awt.Dimension;
+import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
@@ -101,7 +103,7 @@ public class MainFrame extends JFrame {
     }
 
     /**
-     * 顶部信息栏：主色深底，左侧系统名与角色标识，右侧白字退出登录。
+     * 顶部信息栏：主色深底，左侧系统名与角色标识，右侧账号操作。
      */
     private JPanel buildTopBar() {
         JPanel bar = new JPanel(new BorderLayout());
@@ -129,19 +131,26 @@ public class MainFrame extends JFrame {
         }
         bar.add(left, BorderLayout.WEST);
 
-        JButton logoutButton = new JButton("退出登录");
-        logoutButton.setFont(UiTheme.font(Font.PLAIN, 14));
-        logoutButton.setForeground(Color.WHITE);
-        logoutButton.setContentAreaFilled(false);
-        logoutButton.setBorder(BorderFactory.createEmptyBorder(6, 14, 6, 14));
-        logoutButton.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        logoutButton.addActionListener(e -> logout());
-
-        JPanel right = new JPanel(new BorderLayout());
+        JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 9));
         right.setOpaque(false);
-        right.add(logoutButton, BorderLayout.CENTER);
+        if (DatabaseConfigService.isAdmin(Session.getCurrentUser())) {
+            right.add(topButton("数据库配置", () -> AccountDialog.configure(this)));
+        }
+        right.add(topButton("修改密码", () -> AccountDialog.changePassword(this, this::logout)));
+        right.add(topButton("退出登录", this::logout));
         bar.add(right, BorderLayout.EAST);
         return bar;
+    }
+
+    private JButton topButton(String text, Runnable action) {
+        JButton button = new JButton(text);
+        button.setFont(UiTheme.font(Font.PLAIN, 14));
+        button.setForeground(Color.WHITE);
+        button.setContentAreaFilled(false);
+        button.setBorder(BorderFactory.createEmptyBorder(6, 12, 6, 12));
+        button.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        button.addActionListener(e -> action.run());
+        return button;
     }
 
     /**

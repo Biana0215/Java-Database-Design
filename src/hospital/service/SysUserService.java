@@ -34,23 +34,65 @@ public class SysUserService {
                 throw new BusinessException("用户名或密码错误");
             }
 
-            // 2. 停用账号单独提示
-            if ("停用".equals(user.getStatus())) {
-                throw new BusinessException("该账号已停用，请联系管理员");
-            }
-
-            // 3. 摘要比较忽略大小写
-            String hash = sha256(rawPassword);
-            if (user.getPwdHash() == null || !hash.equalsIgnoreCase(user.getPwdHash())) {
+            if (!sha256(rawPassword).equalsIgnoreCase(user.getPwdHash())) {
                 throw new BusinessException("用户名或密码错误");
             }
+            if (!"启用".equals(user.getStatus())) {
+                throw new BusinessException("该账号尚未启用或已停用，请联系管理员");
+            }
 
-            // 4. 不把密码摘要带出业务层
+            // 不把密码摘要带出业务层
             user.setPwdHash(null);
             return user;
         } catch (SQLException e) {
             throw new BusinessException("登录失败：" + e.getMessage(), e);
         }
+    }
+
+    /** 自助注册不接收角色、医生编号或启用状态，由管理员核实后启用。 */
+    public void register(String username, String password, String confirmation) {
+        String name = requireUsername(username);
+        requireNewPassword(password, confirmation);
+        SysUser applicant = new SysUser();
+        applicant.setUsername(name);
+        applicant.setRole("挂号员");
+        applicant.setStatus("停用");
+        create(applicant, password);
+    }
+
+    /** 单条条件更新，防止覆盖管理员在此期间重置的密码。 */
+    public void changePassword(int userId, String current, String password, String confirmation) {
+        if (userId <= 0 || current == null || current.isEmpty()) {
+            throw new BusinessException("请输入当前密码");
+        }
+        requireNewPassword(password, confirmation);
+        if (current.equals(password)) {
+            throw new BusinessException("新密码不能与当前密码相同");
+        }
+        try (Connection conn = DBUtil.getConnection()) {
+            if (!userDao.changePassword(conn, userId, sha256(current), sha256(password))) {
+                throw new BusinessException("当前密码不正确或账号已停用");
+            }
+        } catch (SQLException e) {
+            throw new BusinessException("密码修改失败，请稍后重试", e);
+        }
+    }
+
+    private static void requireNewPassword(String password, String confirmation) {
+        if (password == null || password.isBlank() || password.length() < 6) {
+            throw new BusinessException("密码至少 6 位，不能全为空白");
+        }
+        if (!password.equals(confirmation)) {
+            throw new BusinessException("两次输入的密码不一致");
+        }
+    }
+
+    private String requireUsername(String username) {
+        String name = requireText(username, "用户名不能为空");
+        if (name.isBlank() || name.getBytes(StandardCharsets.UTF_8).length > 30) {
+            throw new BusinessException("用户名不能为空，且不能超过 30 字节（最多 10 个汉字）");
+        }
+        return name;
     }
 
     /**
@@ -75,7 +117,10 @@ public class SysUserService {
         if (user == null) {
             throw new BusinessException("用户信息不能为空");
         }
-        String username = requireText(user.getUsername(), "用户名不能为空");
+        String username = requireUsername(user.getUsername());
+        if ("admin".equalsIgnoreCase(username)) {
+            throw new BusinessException("该用户名为系统保留账号");
+        }
         if (rawPassword == null || rawPassword.isEmpty()) {
             throw new BusinessException("初始密码不能为空");
         }
@@ -93,9 +138,6 @@ public class SysUserService {
             conn = DBUtil.getConnection();
             conn.setAutoCommit(false);
 
-            if (userDao.findByUsername(conn, username) != null) {
-                throw new BusinessException("该用户名已存在");
-            }
             int userId = userDao.insert(conn, user);
             if (userId <= 0) {
                 throw new SQLException("未取回新增用户的编号");
@@ -103,6 +145,7 @@ public class SysUserService {
 
             conn.commit();
             user.setUserId(userId);
+            user.setPwdHash(null);
             return userId;
         } catch (SQLException e) {
             if (conn != null) {
@@ -121,11 +164,12 @@ public class SysUserService {
     }
 
     public void rename(int userId, String username) {
-        String updated = requireText(username, "用户名不能为空");
-        if (updated.getBytes(StandardCharsets.UTF_8).length > 30) {
-            throw new BusinessException("用户名不能超过 30 字节");
-        }
+        String updated = requireUsername(username);
         try (Connection conn = DBUtil.getConnection()) {
+            SysUser target = userDao.findById(conn, userId);
+            if ("admin".equalsIgnoreCase(updated) || (target != null && "admin".equals(target.getUsername()))) {
+                throw new BusinessException("admin 是数据库配置专用账号，不能更改或占用该名称");
+            }
             if (!userDao.updateUsername(conn, userId, updated)) {
                 throw new BusinessException("用户不存在");
             }

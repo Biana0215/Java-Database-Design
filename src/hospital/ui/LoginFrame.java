@@ -47,6 +47,7 @@ public class LoginFrame extends JFrame {
     private final JTextField usernameField = new JTextField(16);
     private final JPasswordField passwordField = new JPasswordField(16);
     private final JButton loginButton = new JButton("登录");
+    private final JButton registerButton = new JButton("注册账号");
     private final JButton exitButton = new JButton("退出");
 
     // 防止登录过程中重复点击
@@ -69,6 +70,10 @@ public class LoginFrame extends JFrame {
         // 回车即登录：默认按钮 + 两个输入框各自绑定
         getRootPane().setDefaultButton(loginButton);
         loginButton.addActionListener(e -> doLogin());
+        registerButton.addActionListener(e -> AccountDialog.register(this, name -> {
+            usernameField.setText(name);
+            passwordField.setText("");
+        }));
         exitButton.addActionListener(e -> System.exit(0));
         usernameField.addActionListener(e -> doLogin());
         passwordField.addActionListener(e -> doLogin());
@@ -115,7 +120,7 @@ public class LoginFrame extends JFrame {
     }
 
     /**
-     * 右侧表单区：标题、账号、密码、登录按钮与初始账号提示。
+     * 右侧表单区：标题、账号、密码、登录按钮与自助注册入口。
      */
     private JPanel buildFormArea() {
         exitButton.setFont(UiTheme.font(Font.PLAIN, 13));
@@ -151,7 +156,7 @@ public class LoginFrame extends JFrame {
 
         gbc.gridy = 1;
         gbc.insets = new Insets(0, 0, 24, 0);
-        JLabel subtitle = new JLabel("请使用院内分配的账号进入系统");
+        JLabel subtitle = new JLabel("请使用已启用的院内账号登录");
         subtitle.setFont(UiTheme.font(Font.PLAIN, 12));
         subtitle.setForeground(UiTheme.TEXT_MUTED);
         form.add(subtitle, gbc);
@@ -189,10 +194,17 @@ public class LoginFrame extends JFrame {
 
         gbc.gridy = 7;
         gbc.insets = new Insets(0, 0, 0, 0);
-        JLabel hint = new JLabel("初始账号：admin / 123456");
-        hint.setFont(UiTheme.font(Font.PLAIN, 12));
+        JPanel register = new JPanel(new FlowLayout(FlowLayout.CENTER, 4, 0));
+        register.setOpaque(false);
+        JLabel hint = new JLabel("还没有账号？");
         hint.setForeground(UiTheme.TEXT_MUTED);
-        form.add(hint, gbc);
+        register.add(hint);
+        registerButton.setForeground(UiTheme.PRIMARY);
+        registerButton.setContentAreaFilled(false);
+        registerButton.setBorder(BorderFactory.createEmptyBorder(3, 4, 3, 4));
+        registerButton.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        register.add(registerButton);
+        form.add(register, gbc);
 
         JPanel center = new JPanel(new GridBagLayout());
         center.setBackground(UiTheme.SURFACE);
@@ -272,12 +284,13 @@ public class LoginFrame extends JFrame {
     }
 
     /**
-     * 切换登录中状态，同时锁住两个按钮。
+     * 切换登录中状态，同时锁住操作按钮。
      */
     private void setBusy(boolean busy) {
         loggingIn = busy;
         loginButton.setText(busy ? "登录中…" : "登录");
         loginButton.setEnabled(!busy);
+        registerButton.setEnabled(!busy);
         exitButton.setEnabled(!busy);
         usernameField.setEnabled(!busy);
         passwordField.setEnabled(!busy);

@@ -7,7 +7,7 @@ import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.DriverManager;
@@ -25,6 +25,7 @@ import java.util.Properties;
 public final class DBUtil {
 
     private static final String DEFAULT_DRIVER = "org.opengauss.Driver";
+    private static final Path CONFIG_PATH = configPath();
     private static final Properties CONFIG;
     private static final RuntimeException CONFIG_ERROR;
 
@@ -59,51 +60,84 @@ public final class DBUtil {
     private DBUtil() {
     }
 
-    private static Properties loadConfig() {
-        // 1. 先读 classpath 下的 /db.properties（IDEA 标记 src 为 Sources Root 时可直接生效）
-        Properties props = new Properties();
-        try (InputStream in = DBUtil.class.getResourceAsStream("/db.properties")) {
-            if (in != null) {
-                try (Reader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
-                    props.load(reader);
-                }
-                return props;
-            }
-        } catch (IOException e) {
-            throw new RuntimeException("读取 classpath 下的 db.properties 失败：" + e.getMessage(), e);
-        }
-
-        // 2. 再读当前工作目录下的 db.properties
-        Path path = Paths.get("db.properties");
-        if (Files.isRegularFile(path)) {
-            try (InputStream in = Files.newInputStream(path);
-                 Reader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
-                props.load(reader);
-                return props;
-            } catch (IOException e) {
-                throw new RuntimeException(
-                        "读取工作目录下的 db.properties 失败：" + path.toAbsolutePath(), e);
-            }
-        }
-
-        // 3. 两处都没有
-        throw new RuntimeException("未找到 db.properties，请复制 src/db.properties.example 并填写密码");
+    // 独立运行/验收时使用工作目录配置；IDEA 中优先使用源文件而不是 out 下的旧副本。
+    private static Path configPath() {
+        Path root = Path.of("db.properties");
+        Path source = Path.of("src", "db.properties");
+        return !Files.isRegularFile(root) && Files.isRegularFile(source) ? source : root;
     }
 
-    /**
-     * 从 db.properties 读取连接信息并取得数据库连接。
-     */
+    private static Properties loadConfig() {
+        try (InputStream in = Files.isRegularFile(CONFIG_PATH) ? Files.newInputStream(CONFIG_PATH)
+                : DBUtil.class.getResourceAsStream("/db.properties")) {
+            if (in == null) {
+                throw new IllegalStateException("未找到 db.properties，请复制 src/db.properties.example 并填写密码");
+            }
+            Properties props = new Properties();
+            try (Reader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+                props.load(reader);
+            }
+            return props;
+        } catch (IOException e) {
+            throw new IllegalStateException("读取 db.properties 失败", e);
+        }
+    }
+
     public static Connection getConnection() throws SQLException {
         if (CONFIG_ERROR != null) {
             throw CONFIG_ERROR;
         }
-        String url = required(CONFIG, "url");
-        String user = required(CONFIG, "user");
-        String password = CONFIG.getProperty("password", "").trim();
-        if (password.isEmpty()) {
-            throw new SQLException("db.properties 中的 password 未填写，请编辑 src/db.properties");
+        return DriverManager.getConnection(required(CONFIG, "url"), required(CONFIG, "user"),
+                required(CONFIG, "password"));
+    }
+
+    public static String configuredUrl() throws SQLException {
+        return required(CONFIG, "url");
+    }
+
+    public static String configuredUser() throws SQLException {
+        return required(CONFIG, "user");
+    }
+
+    private static Properties candidate(String url, String user, String password) throws SQLException {
+        Properties next = new Properties();
+        next.putAll(CONFIG);
+        if (password == null || password.isEmpty()) {
+            if (!configuredUrl().equals(url) || !configuredUser().equals(user)) {
+                throw new SQLException("修改地址或用户名时必须填写数据库密码");
+            }
+        } else {
+            next.setProperty("password", password);
         }
-        return DriverManager.getConnection(url, user, password);
+        next.setProperty("url", url);
+        next.setProperty("user", user);
+        return next;
+    }
+
+    public static Connection openCandidate(String url, String user, String password) throws SQLException {
+        Properties next = candidate(url, user, password);
+        Properties options = new Properties();
+        options.setProperty("user", user);
+        options.setProperty("password", required(next, "password"));
+        options.setProperty("connectTimeout", "5");
+        options.setProperty("loginTimeout", "8");
+        options.setProperty("socketTimeout", "8");
+        return DriverManager.getConnection(url, options);
+    }
+
+    /** 同目录原子替换。当前进程继续使用原配置，避免登录会话跨库。 */
+    public static void saveForRestart(String url, String user, String password) throws IOException, SQLException {
+        Properties next = candidate(url, user, password);
+        Path path = CONFIG_PATH.toAbsolutePath();
+        Path tmp = Files.createTempFile(path.getParent(), "db-settings-", ".properties");
+        try {
+            try (var writer = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)) {
+                next.store(writer, "Hospital - local database configuration");
+            }
+            Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
     }
 
     private static String required(Properties props, String key) throws SQLException {

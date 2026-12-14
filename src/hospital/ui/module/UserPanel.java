@@ -79,7 +79,7 @@ public class UserPanel extends JPanel {
 
     private JScrollPane buildTableArea() {
         JScrollPane scrollPane = new JScrollPane(table);
-        scrollPane.setBorder(BorderFactory.createTitledBorder("账号列表（密码不显示）"));
+        scrollPane.setBorder(BorderFactory.createTitledBorder("账号列表（自助注册的挂号员默认为停用，核实后请启用）"));
         return scrollPane;
     }
 
@@ -240,7 +240,7 @@ public class UserPanel extends JPanel {
     private void updateButtons() {
         SysUser user = selectedUser();
         boolean selected = user != null;
-        renameButton.setEnabled(selected);
+        renameButton.setEnabled(selected && !"admin".equals(user.getUsername()));
         toggleButton.setEnabled(selected);
         resetButton.setEnabled(selected);
         if (selected) {
