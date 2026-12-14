@@ -1,5 +1,6 @@
 package hospital.dao;
 
+import hospital.entity.PageResult;
 import hospital.entity.Schedule;
 import hospital.util.DBUtil;
 
@@ -13,42 +14,95 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 排班数据访问类。
- * 本类不管理连接与事务，由 Service 传入 Connection。
+ * 排班数据访问类（双库兼容：openGauss + MySQL 8.4）。
+ * 新增单条聚合查询 searchWithStats，彻底消除 SchedulePanel 与 ScheduleQueryPanel 的 N+1 远端查询卡顿。
  */
 public class ScheduleDao {
 
-    /**
-     * 查询指定科室、指定工作日的排班，联合 doctor 回填 doctor_name；
-     * 按上午在前、doctor_id 升序返回。
-     */
     public List<Schedule> findByDeptAndDate(Connection conn, int deptId, LocalDate date)
             throws SQLException {
-        String sql = "select s.schedule_id, s.doctor_id, s.dept_id, s.work_date, s.period, "
-                + "s.slot_total, s.status, d.doctor_name "
-                + "from schedule s join doctor d on s.doctor_id=d.doctor_id "
-                + "where s.dept_id=? and s.work_date=? "
-                + "order by case when s.period='上午' then 0 else 1 end, s.doctor_id";
-        List<Schedule> list = new ArrayList<>();
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setInt(1, deptId);
-            ps.setDate(2, Date.valueOf(date));
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    list.add(mapRow(rs));
-                }
-            }
-        }
-        return list;
+        return searchWithStats(conn, deptId, date, date, null, null, 1, 200).items();
     }
 
     /**
-     * 查询指定医生的全部排班，回填 doctor_name，按 work_date 倒序返回。
+     * 单 SQL 聚合分页查询：一次性返回科室名、医生名、职称、可挂数、已挂数、停用数。
+     * 完全遵守 MySQL 8.4 ONLY_FULL_GROUP_BY 规范与 openGauss GROUP BY 规范。
      */
+    public PageResult<Schedule> searchWithStats(Connection conn, Integer deptId,
+                                                LocalDate fromDate, LocalDate toDate,
+                                                Integer doctorId, String status,
+                                                int page, int pageSize) throws SQLException {
+        StringBuilder where = new StringBuilder(" where 1=1");
+        List<Object> params = new ArrayList<>();
+        if (deptId != null && deptId > 0) {
+            where.append(" and s.dept_id=?");
+            params.add(deptId);
+        }
+        if (fromDate != null) {
+            where.append(" and s.work_date >= ?");
+            params.add(Date.valueOf(fromDate));
+        }
+        if (toDate != null) {
+            where.append(" and s.work_date <= ?");
+            params.add(Date.valueOf(toDate));
+        }
+        if (doctorId != null && doctorId > 0) {
+            where.append(" and s.doctor_id=?");
+            params.add(doctorId);
+        }
+        if (status != null && !status.isBlank()) {
+            where.append(" and s.status=?");
+            params.add(status.trim());
+        }
+
+        int total;
+        String countSql = "select count(*) from schedule s" + where;
+        try (PreparedStatement ps = conn.prepareStatement(countSql)) {
+            bind(ps, params);
+            try (ResultSet rs = ps.executeQuery()) {
+                total = rs.next() ? rs.getInt(1) : 0;
+            }
+        }
+
+        int safePageSize = Math.max(1, pageSize);
+        int maxPage = total == 0 ? 1 : (total + safePageSize - 1) / safePageSize;
+        int safePage = Math.max(1, Math.min(page, maxPage));
+        int offset = (safePage - 1) * safePageSize;
+
+        String sql = "select s.schedule_id, s.doctor_id, s.dept_id, s.work_date, s.period, "
+                + "s.slot_total, s.status, d.doctor_name, d.title as doctor_title, dp.dept_name, "
+                + "coalesce(sum(case when sl.status='可挂' then 1 else 0 end), 0) as available_count, "
+                + "coalesce(sum(case when sl.status='已挂' then 1 else 0 end), 0) as booked_count, "
+                + "coalesce(sum(case when sl.status='停用' then 1 else 0 end), 0) as stopped_count "
+                + "from schedule s "
+                + "join doctor d on s.doctor_id=d.doctor_id "
+                + "join dept dp on s.dept_id=dp.dept_id "
+                + "left join slot sl on sl.schedule_id=s.schedule_id"
+                + where
+                + " group by s.schedule_id, s.doctor_id, s.dept_id, s.work_date, s.period, "
+                + "s.slot_total, s.status, d.doctor_name, d.title, dp.dept_name "
+                + "order by s.work_date asc, case when s.period='上午' then 0 else 1 end, s.dept_id, s.doctor_id "
+                + "limit ? offset ?";
+
+        List<Schedule> list = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            int nextIdx = bind(ps, params);
+            ps.setInt(nextIdx, safePageSize);
+            ps.setInt(nextIdx + 1, offset);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    list.add(mapRowWithStats(rs));
+                }
+            }
+        }
+        return new PageResult<>(list, safePage, safePageSize, total);
+    }
+
     public List<Schedule> findByDoctor(Connection conn, int doctorId) throws SQLException {
         String sql = "select s.schedule_id, s.doctor_id, s.dept_id, s.work_date, s.period, "
-                + "s.slot_total, s.status, d.doctor_name "
+                + "s.slot_total, s.status, d.doctor_name, d.title as doctor_title, dp.dept_name "
                 + "from schedule s join doctor d on s.doctor_id=d.doctor_id "
+                + "join dept dp on s.dept_id=dp.dept_id "
                 + "where s.doctor_id=? "
                 + "order by s.work_date desc, case when s.period='上午' then 0 else 1 end";
         List<Schedule> list = new ArrayList<>();
@@ -56,44 +110,50 @@ public class ScheduleDao {
             ps.setInt(1, doctorId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    list.add(mapRow(rs));
+                    list.add(mapBasicRow(rs));
                 }
             }
         }
         return list;
     }
 
-    /**
-     * 按主键查询排班，回填 doctor_name，不存在时返回 null。
-     */
     public Schedule findById(Connection conn, int scheduleId) throws SQLException {
         String sql = "select s.schedule_id, s.doctor_id, s.dept_id, s.work_date, s.period, "
-                + "s.slot_total, s.status, d.doctor_name "
+                + "s.slot_total, s.status, d.doctor_name, d.title as doctor_title, dp.dept_name "
                 + "from schedule s join doctor d on s.doctor_id=d.doctor_id "
+                + "join dept dp on s.dept_id=dp.dept_id "
                 + "where s.schedule_id=?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, scheduleId);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? mapRow(rs) : null;
+                return rs.next() ? mapBasicRow(rs) : null;
             }
         }
     }
 
-    /** 业务写入先锁住排班，再检查单据与号源。锁随事务释放。 */
+    /** 业务写入先锁住排班单表行，再检查单据与号源。锁随事务提交/回滚释放。 */
     public Schedule lockById(Connection conn, int scheduleId) throws SQLException {
-        String sql = "select schedule_id, doctor_id, dept_id, work_date, period, slot_total, status, "
-                + "null as doctor_name from schedule where schedule_id=? for update";
+        String sql = "select schedule_id, doctor_id, dept_id, work_date, period, slot_total, status "
+                + "from schedule where schedule_id=? for update";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, scheduleId);
             try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? mapRow(rs) : null;
+                if (!rs.next()) {
+                    return null;
+                }
+                Schedule schedule = new Schedule();
+                schedule.setScheduleId(rs.getInt("schedule_id"));
+                schedule.setDoctorId(rs.getInt("doctor_id"));
+                schedule.setDeptId(rs.getInt("dept_id"));
+                schedule.setWorkDate(DBUtil.toLocalDate(rs, "work_date"));
+                schedule.setPeriod(rs.getString("period"));
+                schedule.setSlotTotal(rs.getInt("slot_total"));
+                schedule.setStatus(rs.getString("status"));
+                return schedule;
             }
         }
     }
 
-    /**
-     * 判断某医生在某天某时段是否已有排班，用于配合唯一约束提前提示。
-     */
     public boolean existsByDoctorDatePeriod(Connection conn, int doctorId,
                                             LocalDate date, String period) throws SQLException {
         String sql = "select 1 from schedule "
@@ -108,28 +168,19 @@ public class ScheduleDao {
         }
     }
 
-    /**
-     * 新增排班，使用 RETURNING schedule_id 取回数据库生成的主键。
-     */
     public int insert(Connection conn, Schedule schedule) throws SQLException {
         String sql = "insert into schedule (doctor_id, dept_id, work_date, period, slot_total, status) "
-                + "values (?, ?, ?, ?, ?, ?) returning schedule_id";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                + "values (?, ?, ?, ?, ?, ?)";
+        return DBUtil.executeInsertReturningId(conn, sql, "schedule_id", ps -> {
             ps.setInt(1, schedule.getDoctorId());
             ps.setInt(2, schedule.getDeptId());
             ps.setDate(3, Date.valueOf(schedule.getWorkDate()));
             ps.setString(4, schedule.getPeriod());
             ps.setInt(5, schedule.getSlotTotal());
             ps.setString(6, schedule.getStatus());
-            try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? rs.getInt(1) : 0;
-            }
-        }
+        });
     }
 
-    /**
-     * 按 schedule_id 修改排班状态（正常/停诊），返回是否至少更新一行。
-     */
     public boolean updateStatus(Connection conn, int scheduleId, String status) throws SQLException {
         String sql = "update schedule set status=? where schedule_id=?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -139,19 +190,41 @@ public class ScheduleDao {
         }
     }
 
-    /**
-     * 将当前结果行映射为 Schedule 实体，并回填联表取得的 doctor_name。
-     */
-    private Schedule mapRow(ResultSet rs) throws SQLException {
-        Schedule schedule = new Schedule();
-        schedule.setScheduleId(rs.getInt("schedule_id"));
-        schedule.setDoctorId(rs.getInt("doctor_id"));
-        schedule.setDeptId(rs.getInt("dept_id"));
-        schedule.setWorkDate(DBUtil.toLocalDate(rs, "work_date"));
-        schedule.setPeriod(rs.getString("period"));
-        schedule.setSlotTotal(rs.getInt("slot_total"));
-        schedule.setStatus(rs.getString("status"));
-        schedule.setDoctorName(rs.getString("doctor_name"));
-        return schedule;
+    private static int bind(PreparedStatement ps, List<Object> params) throws SQLException {
+        for (int i = 0; i < params.size(); i++) {
+            Object v = params.get(i);
+            int idx = i + 1;
+            if (v instanceof Integer iv) {
+                ps.setInt(idx, iv);
+            } else if (v instanceof Date dv) {
+                ps.setDate(idx, dv);
+            } else {
+                ps.setString(idx, String.valueOf(v));
+            }
+        }
+        return params.size() + 1;
+    }
+
+    private Schedule mapBasicRow(ResultSet rs) throws SQLException {
+        Schedule s = new Schedule();
+        s.setScheduleId(rs.getInt("schedule_id"));
+        s.setDoctorId(rs.getInt("doctor_id"));
+        s.setDeptId(rs.getInt("dept_id"));
+        s.setWorkDate(DBUtil.toLocalDate(rs, "work_date"));
+        s.setPeriod(rs.getString("period"));
+        s.setSlotTotal(rs.getInt("slot_total"));
+        s.setStatus(rs.getString("status"));
+        s.setDoctorName(rs.getString("doctor_name"));
+        s.setDoctorTitle(rs.getString("doctor_title"));
+        s.setDeptName(rs.getString("dept_name"));
+        return s;
+    }
+
+    private Schedule mapRowWithStats(ResultSet rs) throws SQLException {
+        Schedule s = mapBasicRow(rs);
+        s.setAvailableCount(rs.getInt("available_count"));
+        s.setBookedCount(rs.getInt("booked_count"));
+        s.setStoppedCount(rs.getInt("stopped_count"));
+        return s;
     }
 }

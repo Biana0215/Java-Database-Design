@@ -1,16 +1,16 @@
 package hospital.service;
 
 import hospital.dao.ChargeDao;
-import hospital.dao.DoctorDao;
 import hospital.dao.DeptDao;
+import hospital.dao.DoctorDao;
 import hospital.dao.PatientDao;
 import hospital.dao.RegistrationDao;
 import hospital.dao.ScheduleDao;
 import hospital.dao.SlotDao;
-import hospital.dao.SysUserDao;
 import hospital.entity.Charge;
-import hospital.entity.Doctor;
 import hospital.entity.Dept;
+import hospital.entity.Doctor;
+import hospital.entity.PageResult;
 import hospital.entity.Registration;
 import hospital.entity.Schedule;
 import hospital.entity.Slot;
@@ -27,9 +27,13 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 挂号业务类：负责挂号单查询、挂号占号与退号回滚，占号只依赖 markUsed 的条件更新结果。
+ * 挂号、退号退款与医生就诊确认业务类（双库强一致）。
+ * 所有写事务严格遵守 schedule -> registration -> charge 加锁顺序并在任意异常时显式回滚。
  */
 public class RegistrationService {
+
+    public record RefundResult(int regId, boolean scheduleStopped, boolean chargeRefunded, BigDecimal refundedAmount) {
+    }
 
     private final RegistrationDao registrationDao = new RegistrationDao();
     private final PatientDao patientDao = new PatientDao();
@@ -38,39 +42,60 @@ public class RegistrationService {
     private final DeptDao deptDao = new DeptDao();
     private final DoctorDao doctorDao = new DoctorDao();
     private final ChargeDao chargeDao = new ChargeDao();
-    private final SysUserDao userDao = new SysUserDao();
 
-    /**
-     * 组合查询挂号单，条件均可为空。
-     */
     public List<Registration> search(Integer patientId, LocalDate date,
                                      Integer doctorId, String status) {
+        return searchPage(null, patientId, date, date, doctorId, status, null, false, 1, 500).items();
+    }
+
+    public PageResult<Registration> searchPage(String keyword, Integer patientId,
+                                               LocalDate fromDate, LocalDate toDate,
+                                               Integer doctorId, String status, String chargeStatus,
+                                               boolean stoppedPendingOnly, int page, int pageSize) {
         String statusValue = status == null ? null : status.trim();
         if (statusValue != null && statusValue.isEmpty()) {
             statusValue = null;
         }
         if (statusValue != null && !"已挂号".equals(statusValue)
                 && !"已就诊".equals(statusValue) && !"已退号".equals(statusValue)) {
-            throw new BusinessException("状态值非法：" + statusValue);
+            throw new BusinessException("挂号状态值非法：" + statusValue);
+        }
+        String chargeValue = chargeStatus == null ? null : chargeStatus.trim();
+        if (chargeValue != null && chargeValue.isEmpty()) {
+            chargeValue = null;
+        }
+        if (chargeValue != null && !"未收费".equals(chargeValue)
+                && !"已收费".equals(chargeValue) && !"已退费".equals(chargeValue)) {
+            throw new BusinessException("收费状态值非法：" + chargeValue);
+        }
+        if (!stoppedPendingOnly && fromDate != null && toDate != null && fromDate.isAfter(toDate)) {
+            throw new BusinessException("起始日期不能晚于结束日期");
         }
         try (Connection conn = DBUtil.getConnection()) {
-            return registrationDao.search(conn, patientId, date, doctorId, statusValue);
+            return registrationDao.searchPage(conn, keyword, patientId, fromDate, toDate,
+                    doctorId, statusValue, chargeValue, stoppedPendingOnly, page, pageSize);
         } catch (SQLException e) {
-            throw new BusinessException("查询挂号单失败：" + e.getMessage(), e);
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询挂号单", e), e);
         }
     }
 
     public List<Registration> findStoppedPending(String keyword) {
+        String kw = keyword == null ? "" : keyword.trim();
         try (Connection conn = DBUtil.getConnection()) {
-            return registrationDao.findStoppedPending(conn, LocalDate.now(), keyword.trim());
+            return registrationDao.findStoppedPending(conn, LocalDate.now(), kw);
         } catch (SQLException e) {
-            throw new BusinessException("查询停诊待退单失败：" + e.getMessage(), e);
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询停诊待退单", e), e);
         }
     }
 
-    /**
-     * 按编号查询挂号单，不存在时抛出业务异常。
-     */
+    public int countStoppedPending() {
+        try (Connection conn = DBUtil.getConnection()) {
+            return registrationDao.countStoppedPending(conn, LocalDate.now());
+        } catch (SQLException e) {
+            throw new BusinessException(DBUtil.friendlySqlMessage("统计停诊待退单", e), e);
+        }
+    }
+
     public Registration get(int regId) {
         if (regId <= 0) {
             throw new BusinessException("挂号单编号非法：" + regId);
@@ -82,31 +107,37 @@ public class RegistrationService {
             }
             return registration;
         } catch (SQLException e) {
-            throw new BusinessException("查询挂号单失败：" + e.getMessage(), e);
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询挂号单", e), e);
         }
     }
 
-    /**
-     * 查询指定医生、指定日期的挂号单。
-     */
     public List<Registration> findOwnByDate(int operatorId, LocalDate date) {
+        return findOwnByDate(operatorId, date, null, null);
+    }
+
+    public List<Registration> findOwnByDate(int operatorId, LocalDate date, String keyword, String statusFilter) {
         if (date == null) {
             throw new BusinessException("查询日期不能为空");
         }
+        String sf = statusFilter == null || statusFilter.isBlank() ? null : statusFilter.trim();
+        if (sf != null && !"已挂号".equals(sf) && !"已就诊".equals(sf)) {
+            throw new BusinessException("医生工作台状态筛选非法：" + sf);
+        }
         try (Connection conn = DBUtil.getConnection()) {
-            return registrationDao.findByDoctorAndDate(conn, requireDoctor(conn, operatorId), date);
+            int doctorId = AuthGuard.requireDoctorId(conn, operatorId);
+            return registrationDao.findByDoctorAndDate(conn, doctorId, date, keyword, sf);
         } catch (SQLException e) {
-            throw new BusinessException("查询挂号单失败：" + e.getMessage(), e);
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询本人门诊挂号单", e), e);
         }
     }
 
-    /**
-     * 挂号：按患者、号源、排班、医生顺序校验，用 markUsed 的条件更新原子占号，再插入挂号单。
-     */
     public int register(int patientId, int slotId, int operatorId) {
         return register(patientId, slotId, operatorId, null, null);
     }
 
+    /**
+     * 原子挂号：先锁排班，再校验科室/医生/停诊/截止时刻，最后通过条件更新占号并写单。
+     */
     public int register(int patientId, int slotId, int operatorId,
                         BigDecimal feeOverride, String adjustmentReason) {
         if (patientId <= 0) {
@@ -116,106 +147,95 @@ public class RegistrationService {
             throw new BusinessException("号源编号非法：" + slotId);
         }
 
-        Connection conn = null;
         try {
-            conn = DBUtil.getConnection();
-            conn.setAutoCommit(false);
+            return DBUtil.inTransaction(conn -> {
+                SysUser operator = AuthGuard.requireRegistrationOperator(conn, operatorId);
+                BigDecimal override = validateFeeOverride(operator, feeOverride);
 
-            SysUser operator = requireRegistrationOperator(conn, operatorId);
-            BigDecimal override = validateFeeOverride(operator, feeOverride);
-
-            // 1. 患者必须存在
-            if (patientDao.findById(conn, patientId) == null) {
-                throw new BusinessException("患者不存在");
-            }
-
-            // 2. 号源必须存在
-            Slot slot = slotDao.findById(conn, slotId);
-            if (slot == null) {
-                throw new BusinessException("号源不存在");
-            }
-
-            // 3. 号源对应的排班必须存在
-            Schedule schedule = scheduleDao.lockById(conn, slot.getScheduleId());
-            if (schedule == null) {
-                throw new BusinessException("排班不存在");
-            }
-
-            // 4. 停诊排班不能挂号
-            if ("停诊".equals(schedule.getStatus())) {
-                throw new BusinessException("该医生已停诊");
-            }
-
-            // 6. 取医生职称与挂号费快照
-            Doctor doctor = doctorDao.findById(conn, schedule.getDoctorId());
-            if (doctor == null) {
-                throw new BusinessException("医生不存在");
-            }
-            if (doctor.getDeptId() != schedule.getDeptId()) {
-                throw new BusinessException("医生已调科，该排班暂停新增挂号");
-            }
-            Dept dept = deptDao.findById(conn, schedule.getDeptId());
-            if (!"在职".equals(doctor.getStatus()) || dept == null || !"启用".equals(dept.getStatus())) {
-                throw new BusinessException("医生已离职或科室已停用，不能办理新挂号");
-            }
-            if (doctor.getRegFee() == null) {
-                throw new BusinessException("该医生挂号费未配置，无法挂号");
-            }
-
-            BigDecimal baseFee = doctor.getRegFee();
-            boolean adjusted = override != null && override.compareTo(baseFee) != 0;
-            String reason = adjusted ? requireReason(adjustmentReason, "改价") : null;
-            LocalDateTime bookedAt = LocalDateTime.now();
-            if (!BookingDeadline.isOpen(schedule.getWorkDate(), schedule.getPeriod(), bookedAt)) {
-                throw new BusinessException("该排班已截止挂号（" + schedule.getPeriod()
-                        + " " + BookingDeadline.cutoffFor(schedule.getPeriod()) + "）");
-            }
-
-            // 7. 条件更新号源：仅当号源仍为“可挂”时才能占号
-            if (!slotDao.markUsed(conn, slotId)) {
-                throw new BusinessException("该号已被挂走，请重选");
-            }
-
-            // 8. 构造挂号单，挂号费取医生当前费用的快照
-            Registration registration = new Registration();
-            registration.setPatientId(patientId);
-            registration.setSlotId(slotId);
-            registration.setRegTime(bookedAt);
-            registration.setRegType(toRegType(doctor.getTitle()));
-            registration.setRegFee(adjusted ? override : baseFee);
-            registration.setBaseRegFee(baseFee);
-            registration.setFeeAdjustReason(reason);
-            registration.setStatus("已挂号");
-            registration.setOperatorId(operatorId);
-
-            // 9. 插入挂号单并提交
-            int regId = registrationDao.insert(conn, registration);
-            if (regId <= 0) {
-                throw new SQLException("未取回新增挂号单的编号");
-            }
-
-            conn.commit();
-            return regId;
-        } catch (SQLException e) {
-            if (conn != null) {
-                try {
-                    conn.rollback();
-                } catch (SQLException ignored) {
+                if (patientDao.findById(conn, patientId) == null) {
+                    throw new BusinessException("患者不存在");
                 }
+
+                Slot slot = slotDao.findById(conn, slotId);
+                if (slot == null) {
+                    throw new BusinessException("号源不存在");
+                }
+
+                Schedule schedule = scheduleDao.lockById(conn, slot.getScheduleId());
+                if (schedule == null) {
+                    throw new BusinessException("排班不存在");
+                }
+                if ("停诊".equals(schedule.getStatus())) {
+                    throw new BusinessException("该医生该时段已停诊，不能挂号");
+                }
+
+                Doctor doctor = doctorDao.findById(conn, schedule.getDoctorId());
+                if (doctor == null) {
+                    throw new BusinessException("医生不存在");
+                }
+                if (doctor.getDeptId() != schedule.getDeptId()) {
+                    throw new BusinessException("医生已调科，该排班暂停新增挂号");
+                }
+                Dept dept = deptDao.findById(conn, schedule.getDeptId());
+                if (!"在职".equals(doctor.getStatus()) || dept == null || !"启用".equals(dept.getStatus())) {
+                    throw new BusinessException("医生已离职或科室已停用，不能办理新挂号");
+                }
+                if (doctor.getRegFee() == null) {
+                    throw new BusinessException("该医生挂号费未配置，无法挂号");
+                }
+
+                BigDecimal baseFee = doctor.getRegFee();
+                boolean adjusted = override != null && override.compareTo(baseFee) != 0;
+                String reason = adjusted ? requireReason(adjustmentReason, "改价") : null;
+                LocalDateTime bookedAt = LocalDateTime.now();
+                if (!BookingDeadline.isOpen(schedule.getWorkDate(), schedule.getPeriod(), bookedAt)) {
+                    throw new BusinessException("该排班已截止挂号（" + schedule.getPeriod()
+                            + " " + BookingDeadline.cutoffFor(schedule.getPeriod()) + " 截止）");
+                }
+
+                // 原子条件占号：仅当 status='可挂' 时更新为 '已挂'
+                if (!slotDao.markUsed(conn, slotId)) {
+                    throw new BusinessException("该号已被挂走或停用，请刷新后重选");
+                }
+
+                Registration registration = new Registration();
+                registration.setPatientId(patientId);
+                registration.setSlotId(slotId);
+                registration.setRegTime(bookedAt);
+                registration.setRegType(toRegType(doctor.getTitle()));
+                registration.setRegFee(adjusted ? override : baseFee);
+                registration.setBaseRegFee(baseFee);
+                registration.setFeeAdjustReason(reason);
+                registration.setStatus("已挂号");
+                registration.setOperatorId(operatorId);
+
+                int regId = registrationDao.insert(conn, registration);
+                if (regId <= 0) {
+                    throw new SQLException("未取回新增挂号单的编号");
+                }
+                return regId;
+            });
+        } catch (BusinessException e) {
+            throw e;
+        } catch (SQLException e) {
+            if (DBUtil.isUniqueViolation(e)) {
+                throw new BusinessException("该号已被挂走，请刷新后重选", e);
             }
-            if (isUniqueViolation(e)) {
-                throw new BusinessException("该号已被挂走，请重选", e);
-            }
-            throw new BusinessException("挂号失败：" + e.getMessage(), e);
-        } finally {
-            DBUtil.close(conn);
+            throw new BusinessException(DBUtil.friendlySqlMessage("挂号", e), e);
         }
     }
 
-    /**
-     * 退号：释放号源、挂号单置为已退号、已收费单置为已退费，三步在同一事务内完成。
-     */
     public void refund(int regId, int operatorId, String reason) {
+        refundWithResult(regId, operatorId, reason);
+    }
+
+    /**
+     * 原子退号与退费：
+     * 1. 严格按 schedule -> registration(FOR UPDATE) -> charge(FOR UPDATE) 顺序加锁；
+     * 2. 在 MySQL 8.4 REPEATABLE-READ 下依然能看到刚提交的收费单并同步置为“已退费”；
+     * 3. 正常排班号源回滚为“可挂”，停诊排班号源保持“停用”；三步任一失败整体回滚。
+     */
+    public RefundResult refundWithResult(int regId, int operatorId, String reason) {
         if (regId <= 0) {
             throw new BusinessException("挂号单编号非法：" + regId);
         }
@@ -223,140 +243,121 @@ public class RegistrationService {
         LocalDate today = LocalDate.now();
         LocalDateTime now = LocalDateTime.now();
 
-        Connection conn = null;
         try {
-            conn = DBUtil.getConnection();
-            conn.setAutoCommit(false);
+            return DBUtil.inTransaction(conn -> {
+                AuthGuard.requireRegistrationOperator(conn, operatorId);
 
-            requireRegistrationOperator(conn, operatorId);
-            // 1. 挂号单必须存在
-            Registration registration = registrationDao.findById(conn, regId);
-            if (registration == null) {
-                throw new BusinessException("挂号单不存在");
-            }
-
-            // 先锁排班，再读取挂号单的当前状态。
-            Slot slot = slotDao.findById(conn, registration.getSlotId());
-            if (slot == null) {
-                throw new BusinessException("号源不存在");
-            }
-            Schedule schedule = scheduleDao.lockById(conn, slot.getScheduleId());
-            if (schedule == null) {
-                throw new BusinessException("排班不存在");
-            }
-            registration = registrationDao.findById(conn, regId);
-            if (!"已挂号".equals(registration.getStatus())) {
-                throw new BusinessException("该挂号单状态为"
-                        + statusText(registration.getStatus()) + "，不能退号");
-            }
-            if (schedule.getWorkDate() != null && schedule.getWorkDate().isBefore(today)) {
-                throw new BusinessException("该号已过期，不能退号");
-            }
-
-            // 4. 释放号源
-            if (!slotDao.release(conn, slot.getSlotId(), "停诊".equals(schedule.getStatus()))) {
-                throw new BusinessException("号源状态异常，无法释放");
-            }
-
-            // 5. 挂号单改为已退号；失败时由统一的 BusinessException 分支回滚已释放的号源
-            if (!registrationDao.markRefunded(conn, regId, now, refundReason, operatorId)) {
-                throw new BusinessException("退号失败，状态已变更");
-            }
-
-            // 6. 已收费的收费单同步退费
-            Charge charge = chargeDao.findByRegId(conn, regId);
-            if (charge != null && "已收费".equals(charge.getStatus())) {
-                if (!chargeDao.markRefunded(conn, charge.getChargeId(), now)) {
-                    throw new BusinessException("退费失败，收费单状态已变更");
+                Registration initial = registrationDao.findById(conn, regId);
+                if (initial == null) {
+                    throw new BusinessException("挂号单不存在");
                 }
-            }
+                Slot slot = slotDao.findById(conn, initial.getSlotId());
+                if (slot == null) {
+                    throw new BusinessException("号源不存在");
+                }
+                Schedule schedule = scheduleDao.lockById(conn, slot.getScheduleId());
+                if (schedule == null) {
+                    throw new BusinessException("排班不存在");
+                }
 
-            // 7. 三步全部成功才提交
-            conn.commit();
+                // 加 FOR UPDATE 锁定挂号单，防止 MySQL REPEATABLE-READ 读取旧快照
+                Registration lockedReg = registrationDao.findByIdForUpdate(conn, regId);
+                if (lockedReg == null) {
+                    throw new BusinessException("挂号单不存在");
+                }
+                if (!"已挂号".equals(lockedReg.getStatus())) {
+                    throw new BusinessException("该挂号单状态为“" + statusText(lockedReg.getStatus()) + "”，不能退号");
+                }
+                if (schedule.getWorkDate() != null && schedule.getWorkDate().isBefore(today)) {
+                    throw new BusinessException("该号就诊日期已过期，不能退号");
+                }
+
+                boolean stopped = "停诊".equals(schedule.getStatus());
+                if (!slotDao.release(conn, slot.getSlotId(), stopped)) {
+                    throw new BusinessException("号源状态异常，无法释放");
+                }
+                if (!registrationDao.markRefunded(conn, regId, now, refundReason, operatorId)) {
+                    throw new BusinessException("退号失败，挂号单状态已变更");
+                }
+
+                // 锁定收费单（当前读），保证刚并发提交的收费记录同步退费
+                Charge charge = chargeDao.findByRegIdForUpdate(conn, regId);
+                boolean chargeRefunded = false;
+                BigDecimal refundedAmount = BigDecimal.ZERO;
+                if (charge != null && "已收费".equals(charge.getStatus())) {
+                    if (!chargeDao.markRefunded(conn, charge.getChargeId(), now)) {
+                        throw new BusinessException("退费失败，收费单状态已变更");
+                    }
+                    chargeRefunded = true;
+                    refundedAmount = charge.getAmount() == null ? BigDecimal.ZERO : charge.getAmount();
+                }
+
+                return new RefundResult(regId, stopped, chargeRefunded, refundedAmount);
+            });
         } catch (BusinessException e) {
-            // 业务校验失败时统一回滚，避免已释放号源或已改状态残留在未提交事务中
-            if (conn != null) {
-                try {
-                    conn.rollback();
-                } catch (SQLException ignored) {
-                }
-            }
             throw e;
         } catch (SQLException e) {
-            if (conn != null) {
-                try {
-                    conn.rollback();
-                } catch (SQLException ignored) {
-                }
-            }
-            throw new BusinessException("退号失败：" + e.getMessage(), e);
-        } finally {
-            DBUtil.close(conn);
+            throw new BusinessException(DBUtil.friendlySqlMessage("退号", e), e);
         }
     }
 
     /**
-     * 就诊确认：仅“已挂号”状态可改为“已就诊”。
+     * 医生就诊确认：仅本人正常排班、今天及以前的“已挂号”单可确认为“已就诊”。
      */
     public void markVisited(int regId, int operatorId) {
         if (regId <= 0) {
             throw new BusinessException("挂号单编号非法：" + regId);
         }
-
-        Connection conn = null;
         try {
-            conn = DBUtil.getConnection();
-            conn.setAutoCommit(false);
+            DBUtil.inTransactionVoid(conn -> {
+                int doctorId = AuthGuard.requireDoctorId(conn, operatorId);
 
-            Registration registration = registrationDao.findById(conn, regId);
-            if (registration == null) {
-                throw new BusinessException("挂号单不存在");
-            }
-            // 未来号不能提前标记就诊；今天及以前的号允许补标
-            Slot slot = slotDao.findById(conn, registration.getSlotId());
-            if (slot == null) {
-                throw new BusinessException("号源或排班不存在");
-            }
-            Schedule schedule = scheduleDao.lockById(conn, slot.getScheduleId());
-            if (schedule == null) {
-                throw new BusinessException("号源或排班不存在");
-            }
-            if (schedule.getDoctorId() != requireDoctor(conn, operatorId)) {
-                throw new BusinessException("只能确认本人排班的挂号单");
-            }
-            if ("停诊".equals(schedule.getStatus())) {
-                throw new BusinessException("该排班已停诊，不能确认就诊");
-            }
-            if (schedule.getWorkDate() != null && schedule.getWorkDate().isAfter(LocalDate.now())) {
-                throw new BusinessException("该号尚未到就诊日期，不能标记就诊");
-            }
-
-            // 条件更新仍然保留，防止校验后状态被并发修改
-            if (!registrationDao.markVisited(conn, regId)) {
-                throw new BusinessException("只有已挂号状态可标记就诊");
-            }
-
-            conn.commit();
-        } catch (SQLException e) {
-            if (conn != null) {
-                try {
-                    conn.rollback();
-                } catch (SQLException ignored) {
+                Registration initial = registrationDao.findById(conn, regId);
+                if (initial == null) {
+                    throw new BusinessException("挂号单不存在");
                 }
-            }
-            throw new BusinessException("就诊确认失败：" + e.getMessage(), e);
-        } finally {
-            DBUtil.close(conn);
+                Slot slot = slotDao.findById(conn, initial.getSlotId());
+                if (slot == null) {
+                    throw new BusinessException("号源或排班不存在");
+                }
+                Schedule schedule = scheduleDao.lockById(conn, slot.getScheduleId());
+                if (schedule == null) {
+                    throw new BusinessException("号源或排班不存在");
+                }
+                if (schedule.getDoctorId() != doctorId) {
+                    throw new BusinessException("只能确认本人排班的挂号单");
+                }
+                if ("停诊".equals(schedule.getStatus())) {
+                    throw new BusinessException("该排班已停诊，不能确认就诊");
+                }
+                if (schedule.getWorkDate() != null && schedule.getWorkDate().isAfter(LocalDate.now())) {
+                    throw new BusinessException("该号尚未到就诊日期，不能提前标记就诊");
+                }
+
+                Registration lockedReg = registrationDao.findByIdForUpdate(conn, regId);
+                if (lockedReg == null) {
+                    throw new BusinessException("挂号单不存在");
+                }
+                if ("已就诊".equals(lockedReg.getStatus())) {
+                    throw new BusinessException("该挂号单已确认就诊，请勿重复操作");
+                }
+                if (!"已挂号".equals(lockedReg.getStatus())) {
+                    throw new BusinessException("该挂号单状态为“" + statusText(lockedReg.getStatus()) + "”，不能确认就诊");
+                }
+
+                if (!registrationDao.markVisited(conn, regId)) {
+                    throw new BusinessException("只有已挂号状态可标记就诊");
+                }
+            });
+        } catch (BusinessException e) {
+            throw e;
+        } catch (SQLException e) {
+            throw new BusinessException(DBUtil.friendlySqlMessage("就诊确认", e), e);
         }
     }
 
     static SysUser requireRegistrationOperator(Connection conn, int operatorId) throws SQLException {
-        SysUser operator = new SysUserDao().findById(conn, operatorId);
-        if (operator == null || !"启用".equals(operator.getStatus())
-                || (!"挂号员".equals(operator.getRole()) && !"管理员".equals(operator.getRole()))) {
-            throw new BusinessException("当前账号没有挂号、收费或退号权限");
-        }
-        return operator;
+        return AuthGuard.requireRegistrationOperator(conn, operatorId);
     }
 
     private BigDecimal validateFeeOverride(SysUser operator, BigDecimal fee) {
@@ -373,18 +374,6 @@ public class RegistrationService {
         return fee.setScale(2, RoundingMode.UNNECESSARY);
     }
 
-    private int requireDoctor(Connection conn, int operatorId) throws SQLException {
-        SysUser doctor = userDao.findById(conn, operatorId);
-        if (doctor == null || !"启用".equals(doctor.getStatus())
-                || !"医生".equals(doctor.getRole()) || doctor.getDoctorId() == null) {
-            throw new BusinessException("请使用已启用且已关联医生的账号");
-        }
-        return doctor.getDoctorId();
-    }
-
-    /**
-     * 按医生职称推导挂号类型：主任/副主任医师为专家，其余为普通。
-     */
     private String toRegType(String title) {
         if ("主任医师".equals(title) || "副主任医师".equals(title)) {
             return "专家";
@@ -392,31 +381,18 @@ public class RegistrationService {
         return "普通";
     }
 
-    /**
-     * 状态为空时用“未知”兜底，保证提示可读。
-     */
     private String statusText(String status) {
         return status == null || status.trim().isEmpty() ? "未知" : status;
     }
 
-    /**
-     * 可空文本去空白，空串转 null。
-     */
     private String requireReason(String value, String operation) {
         if (value == null || value.isBlank()) {
             throw new BusinessException("请填写" + operation + "原因");
         }
         String reason = value.strip();
         if (reason.getBytes(StandardCharsets.UTF_8).length > 200) {
-            throw new BusinessException(operation + "原因超过 200 字节，请缩短后重试");
+            throw new BusinessException(operation + "原因超过 200 字节（约 66 个汉字），请缩短后重试");
         }
         return reason;
-    }
-
-    /**
-     * 判断是否为唯一约束冲突。
-     */
-    private static boolean isUniqueViolation(SQLException e) {
-        return "23505".equals(e.getSQLState());
     }
 }

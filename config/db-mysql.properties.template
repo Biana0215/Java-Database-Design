@@ -1,0 +1,18 @@
+# ==============================================================================
+# 医院挂号系统 · MySQL 8.4 连接配置模板（独立双库兼容演示库）
+# 使用方法：复制本文件为 db-mysql.properties 放在启动脚本同目录，并填写真实主机、端口、账号与密码。
+# 注意：openGauss 与 MySQL 为两套独立库，业务数据不会自动同步。
+# 安全警告：真实 db-mysql.properties 含有凭据，严禁上传 Git、严禁打入组员共享压缩包！
+# ==============================================================================
+
+driver=com.mysql.cj.jdbc.Driver
+
+# 1) 教学演示模式（TLS 加密传输，不校验服务器证书身份，显式指定东八区）：
+url=jdbc:mysql://<数据库主机>:<端口>/hospital?sslMode=REQUIRED&connectionTimeZone=Asia/Shanghai
+
+# 2) 推荐安全模式（TLS 校验 CA 证书链或主机名，需提供信任库 truststore）：
+# url=jdbc:mysql://<数据库主机>:<端口>/hospital?sslMode=VERIFY_CA&trustCertificateKeyStoreUrl=file:/<truststore.jks路径>&trustCertificateKeyStorePassword=<信任库口令>&connectionTimeZone=Asia/Shanghai
+# url=jdbc:mysql://<数据库主机>:<端口>/hospital?sslMode=VERIFY_IDENTITY&trustCertificateKeyStoreUrl=file:/<truststore.jks路径>&trustCertificateKeyStorePassword=<信任库口令>&connectionTimeZone=Asia/Shanghai
+
+user=<数据库用户名>
+password=<数据库密码>

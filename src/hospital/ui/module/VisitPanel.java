@@ -4,21 +4,26 @@ import hospital.entity.Registration;
 import hospital.entity.SysUser;
 import hospital.service.RegistrationService;
 import hospital.ui.Session;
+import hospital.ui.common.AsyncRunner;
 import hospital.ui.common.DateSpinner;
+import hospital.ui.common.RegistrationDetailDialog;
 import hospital.ui.common.TableUtil;
 import hospital.ui.common.UiTheme;
 import hospital.ui.common.UiUtil;
 
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
+import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTable;
+import javax.swing.JTextField;
 import javax.swing.SwingConstants;
 import javax.swing.table.DefaultTableCellRenderer;
 import java.awt.BorderLayout;
 import java.awt.Component;
+import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -27,33 +32,38 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 就诊确认：当前医生按日期查看自己的挂号单，并把“已挂号”的单据标记为已就诊。
+ * 就诊确认面板：异步加载本人排班单据，支持搜索、默认筛查待诊患者、防重复确认与历史日期补标。
  */
 public class VisitPanel extends JPanel {
 
-    private static final String[] COLUMNS = {"挂号单号", "患者", "时段", "状态", "挂号时间"};
+    private static final String[] COLUMNS = {"挂号单号", "序号", "时段", "患者", "性别", "电话", "收费状态", "挂号状态", "挂号时间"};
+    private static final String[] STATUS_OPTIONS = {"已挂号", "全部待/已诊", "已就诊"};
     private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private static final String STATUS_REGISTERED = "已挂号";
-    private static final String STATUS_REFUNDED = "已退号";
-    private static final String NO_DOCTOR_HINT = "当前账号未关联医生，无法进行就诊确认";
 
     private final RegistrationService registrationService = new RegistrationService();
+    private final AsyncRunner.SerialLoader loader = new AsyncRunner.SerialLoader();
 
     private final DateSpinner dateSpinner = new DateSpinner(LocalDate.now());
+    private final JTextField keywordField = new JTextField(12);
+    private final JComboBox<String> statusCombo = new JComboBox<>(STATUS_OPTIONS);
     private final JButton refreshButton = new JButton("刷新");
+    private final JButton detailButton = new JButton("单据明细");
     private final JButton visitButton = new JButton("标记已就诊");
     private final JLabel hintLabel = new JLabel(" ");
     private final JTable table = TableUtil.createReadOnlyTable(COLUMNS);
 
     private final List<Registration> rows = new ArrayList<>();
-
     private final Integer doctorId;
     private final int operatorId;
+    private final boolean isDoctorRole;
+    private boolean confirming;
 
     public VisitPanel() {
         SysUser user = Session.getCurrentUser();
         this.operatorId = user == null ? 0 : user.getUserId();
         this.doctorId = user == null ? null : user.getDoctorId();
+        this.isDoctorRole = user != null && "医生".equals(user.getRole()) && doctorId != null;
 
         setLayout(new BorderLayout(0, 8));
         setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
@@ -64,26 +74,39 @@ public class VisitPanel extends JPanel {
 
         installCenterRenderer();
         bindEvents();
-        reload();
+        reloadAsync();
     }
 
     private JPanel buildQueryBar() {
         JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
-        bar.add(new JLabel("日期："));
+        keywordField.putClientProperty("JTextField.placeholderText", "患者姓名 / 电话");
+        statusCombo.setPreferredSize(new Dimension(118, 32));
+        bar.add(new JLabel("出诊日期："));
         bar.add(dateSpinner);
+        JButton todayBtn = new JButton("今日");
+        todayBtn.addActionListener(e -> {
+            dateSpinner.setLocalDate(LocalDate.now());
+            reloadAsync();
+        });
+        bar.add(todayBtn);
+        bar.add(new JLabel("患者："));
+        bar.add(keywordField);
+        bar.add(statusCombo);
         bar.add(refreshButton);
+        hintLabel.setForeground(UiTheme.PRIMARY_DARK);
         bar.add(hintLabel);
         return bar;
     }
 
     private JScrollPane buildTableArea() {
         JScrollPane scrollPane = new JScrollPane(table);
-        scrollPane.setBorder(UiTheme.tableTitle("门诊挂号单（仅“已挂号”可确认就诊）"));
+        scrollPane.setBorder(UiTheme.tableTitle("就诊确认列表（仅本人正常排班、今天及以前的「已挂号」单可确认，已就诊不可退号）"));
         return scrollPane;
     }
 
     private JPanel buildButtonBar() {
         JPanel bar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 4));
+        bar.add(detailButton);
         bar.add(visitButton);
         return bar;
     }
@@ -109,78 +132,115 @@ public class VisitPanel extends JPanel {
                 updateButtons();
             }
         });
-        refreshButton.addActionListener(e -> reload());
-        dateSpinner.addChangeListener(e -> reload());
+        refreshButton.addActionListener(e -> reloadAsync());
+        dateSpinner.addChangeListener(e -> reloadAsync());
+        keywordField.addActionListener(e -> reloadAsync());
+        statusCombo.addActionListener(e -> reloadAsync());
+        detailButton.addActionListener(e -> {
+            Registration r = selectedRegistration();
+            if (r != null) {
+                RegistrationDetailDialog.show(this, r.getRegId());
+            }
+        });
         visitButton.addActionListener(e -> markVisited());
     }
 
-    private void reload() {
-        if (doctorId == null) {
+    private void reloadAsync() {
+        if (!isDoctorRole) {
             rows.clear();
             TableUtil.clearRows(table);
-            hintLabel.setText(NO_DOCTOR_HINT);
+            TableUtil.setEmptyText(table, "当前账号未绑定医生身份，不能代医生确认就诊（请切换到 doctor1 等医生账号）");
+            hintLabel.setText("管理员不能代医生确认就诊");
+            hintLabel.setForeground(UiTheme.WARNING);
             updateButtons();
             return;
         }
-        try {
-            // 退号单不属于当日待诊范围，故在展示层排除；先复制一份再过滤，避免影响到 Service 返回的集合
-            List<Registration> list = new ArrayList<>(
-                    registrationService.findOwnByDate(operatorId, dateSpinner.getLocalDate()));
-            list.removeIf(registration -> STATUS_REFUNDED.equals(registration.getStatus()));
-            rows.clear();
-            List<Object[]> data = new ArrayList<>();
-            int registered = 0;
-            for (Registration registration : list) {
-                if (STATUS_REGISTERED.equals(registration.getStatus())) {
-                    registered++;
-                }
-                rows.add(registration);
-                data.add(new Object[]{
-                        registration.getRegId(),
-                        value(registration.getPatientName()),
-                        value(registration.getPeriod()),
-                        value(registration.getStatus()),
-                        format(registration.getRegTime())
+        LocalDate date = dateSpinner.getLocalDate();
+        String kw = keywordField.getText();
+        String sel = (String) statusCombo.getSelectedItem();
+        String sf = "全部待/已诊".equals(sel) ? null : sel;
+
+        loader.load(this,
+                () -> {
+                    hintLabel.setText("正在加载待确认单据…");
+                    TableUtil.setEmptyText(table, "正在加载中…");
+                },
+                () -> registrationService.findOwnByDate(operatorId, date, kw, sf),
+                list -> {
+                    rows.clear();
+                    List<Object[]> data = new ArrayList<>();
+                    int registered = 0;
+                    for (Registration r : list) {
+                        if (STATUS_REGISTERED.equals(r.getStatus())) registered++;
+                        rows.add(r);
+                        data.add(new Object[]{
+                                r.getRegId(),
+                                r.getSlotSeqNo() == null ? "—" : r.getSlotSeqNo(),
+                                value(r.getPeriod()),
+                                value(r.getPatientName()),
+                                value(r.getPatientGender()),
+                                value(r.getPatientPhone()),
+                                r.getChargeStatus() == null ? "未收费" : r.getChargeStatus(),
+                                value(r.getStatus()),
+                                format(r.getRegTime())
+                        });
+                    }
+                    TableUtil.setEmptyText(table, date + " 暂无符合条件的单据");
+                    TableUtil.fillRows(table, data);
+                    hintLabel.setText("共 " + list.size() + " 条，待确认就诊 " + registered + " 人");
+                    hintLabel.setForeground(UiTheme.PRIMARY_DARK);
+                    updateButtons();
+                },
+                err -> {
+                    TableUtil.setEmptyText(table, "加载失败，请点击刷新重试");
+                    hintLabel.setText("加载失败：" + AsyncRunner.resolveMessage(err));
+                    hintLabel.setForeground(UiTheme.DANGER);
+                    UiUtil.showThrowable(this, err);
                 });
-            }
-            TableUtil.fillRows(table, data);
-            hintLabel.setText("共 " + list.size() + " 条，待就诊 " + registered + " 人");
-        } catch (Exception e) {
-            UiUtil.showException(this, e);
-            hintLabel.setText("加载失败");
-        }
-        updateButtons();
     }
 
     private void markVisited() {
-        Registration registration = selectedRegistration();
-        if (registration == null) {
+        if (confirming) return;
+        Registration r = selectedRegistration();
+        if (r == null) return;
+        if (!STATUS_REGISTERED.equals(r.getStatus())) {
+            UiUtil.warn(this, "只有「已挂号」的单据可以确认就诊");
             return;
         }
-        if (!STATUS_REGISTERED.equals(registration.getStatus())) {
-            UiUtil.warn(this, "只有“已挂号”的单据可以确认就诊");
+        if (r.getWorkDate() != null && r.getWorkDate().isAfter(LocalDate.now())) {
+            UiUtil.warn(this, "未来日期的排班尚未到就诊时间，不能提前标记就诊");
             return;
         }
-        String message = "确认将患者“" + value(registration.getPatientName()) + "”标记为已就诊？\n"
-                + "挂号单号：" + registration.getRegId() + "\n"
-                + "时段：" + value(registration.getPeriod());
+        String message = "确认将患者“" + value(r.getPatientName()) + "”标记为已就诊？\n"
+                + "挂号单号：#" + r.getRegId() + "\n"
+                + "出诊：" + r.getWorkDate() + " " + value(r.getPeriod())
+                + (r.getSlotSeqNo() == null ? "" : " · 第 " + r.getSlotSeqNo() + " 号")
+                + "\n确认后该挂号单不可再办理退号。";
         if (!UiUtil.confirm(this, message)) {
             return;
         }
-        try {
-            registrationService.markVisited(registration.getRegId(), operatorId);
-            UiUtil.info(this, "已标记为就诊");
-            reload();
-        } catch (Exception e) {
-            UiUtil.error(this, e.getMessage() == null || e.getMessage().trim().isEmpty()
-                    ? "标记就诊失败，请稍后重试" : e.getMessage());
-        }
+
+        confirming = true;
+        visitButton.setText("提交中…");
+        AsyncRunner.run(this, hintLabel, "正在确认就诊…", () -> {
+            registrationService.markVisited(r.getRegId(), operatorId);
+            return r.getRegId();
+        }, regId -> {
+            UiUtil.info(this, "挂号单 #" + regId + " 已标记为已就诊");
+            reloadAsync();
+        }, () -> {
+            confirming = false;
+            visitButton.setText("标记已就诊");
+            updateButtons();
+        }, visitButton, detailButton, refreshButton);
     }
 
-    /** 未选中、或状态已经不是“已挂号”时禁用。 */
     private void updateButtons() {
-        Registration registration = selectedRegistration();
-        visitButton.setEnabled(registration != null && STATUS_REGISTERED.equals(registration.getStatus()));
+        Registration r = selectedRegistration();
+        detailButton.setEnabled(r != null);
+        visitButton.setEnabled(!confirming && isDoctorRole && r != null
+                && STATUS_REGISTERED.equals(r.getStatus())
+                && (r.getWorkDate() == null || !r.getWorkDate().isAfter(LocalDate.now())));
     }
 
     private Registration selectedRegistration() {

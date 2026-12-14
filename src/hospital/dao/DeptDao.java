@@ -1,6 +1,8 @@
 package hospital.dao;
 
 import hospital.entity.Dept;
+import hospital.entity.PageResult;
+import hospital.util.DBUtil;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -10,14 +12,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 科室数据访问类。
- * 本类不管理连接与事务，由 Service 传入 Connection。
+ * 科室数据访问类（双库兼容：openGauss + MySQL 8.4）。
  */
 public class DeptDao {
 
-    /**
-     * 查询全部科室，按 dept_id 升序返回。
-     */
     public List<Dept> findAll(Connection conn) throws SQLException {
         String sql = "select dept_id, dept_name, dept_phone, location, status "
                 + "from dept order by dept_id";
@@ -31,9 +29,51 @@ public class DeptDao {
         return list;
     }
 
-    /**
-     * 查询启用的科室，仅取 status='启用' 的记录，按 dept_id 升序返回。
-     */
+    public PageResult<Dept> searchPage(Connection conn, String keyword, String status, int page, int pageSize)
+            throws SQLException {
+        StringBuilder where = new StringBuilder(" where 1=1");
+        List<Object> params = new ArrayList<>();
+        if (keyword != null && !keyword.isBlank()) {
+            where.append(" and (dept_name like ? escape '!' or location like ? escape '!' or dept_phone like ? escape '!')");
+            String pattern = DBUtil.toLikePattern(keyword.trim());
+            params.add(pattern);
+            params.add(pattern);
+            params.add(pattern);
+        }
+        if (status != null && !status.isBlank()) {
+            where.append(" and status=?");
+            params.add(status.trim());
+        }
+
+        int total;
+        try (PreparedStatement ps = conn.prepareStatement("select count(*) from dept" + where)) {
+            bind(ps, params);
+            try (ResultSet rs = ps.executeQuery()) {
+                total = rs.next() ? rs.getInt(1) : 0;
+            }
+        }
+
+        int safePageSize = Math.max(1, pageSize);
+        int maxPage = total == 0 ? 1 : (total + safePageSize - 1) / safePageSize;
+        int safePage = Math.max(1, Math.min(page, maxPage));
+        int offset = (safePage - 1) * safePageSize;
+
+        List<Dept> items = new ArrayList<>();
+        String sql = "select dept_id, dept_name, dept_phone, location, status from dept"
+                + where + " order by dept_id limit ? offset ?";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            int idx = bind(ps, params);
+            ps.setInt(idx, safePageSize);
+            ps.setInt(idx + 1, offset);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    items.add(mapRow(rs));
+                }
+            }
+        }
+        return new PageResult<>(items, safePage, safePageSize, total);
+    }
+
     public List<Dept> findEnabled(Connection conn) throws SQLException {
         String sql = "select dept_id, dept_name, dept_phone, location, status "
                 + "from dept where status='启用' order by dept_id";
@@ -47,9 +87,6 @@ public class DeptDao {
         return list;
     }
 
-    /**
-     * 按主键查询科室，不存在时返回 null。
-     */
     public Dept findById(Connection conn, int deptId) throws SQLException {
         String sql = "select dept_id, dept_name, dept_phone, location, status "
                 + "from dept where dept_id=?";
@@ -61,9 +98,6 @@ public class DeptDao {
         }
     }
 
-    /**
-     * 按科室名称精确查询科室，不存在时返回 null。
-     */
     public Dept findByName(Connection conn, String deptName) throws SQLException {
         String sql = "select dept_id, dept_name, dept_phone, location, status "
                 + "from dept where dept_name=?";
@@ -75,26 +109,16 @@ public class DeptDao {
         }
     }
 
-    /**
-     * 新增科室，使用 RETURNING dept_id 取回数据库生成的主键。
-     */
     public int insert(Connection conn, Dept dept) throws SQLException {
-        String sql = "insert into dept (dept_name, dept_phone, location, status) "
-                + "values (?, ?, ?, ?) returning dept_id";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+        String sql = "insert into dept (dept_name, dept_phone, location, status) values (?, ?, ?, ?)";
+        return DBUtil.executeInsertReturningId(conn, sql, "dept_id", ps -> {
             ps.setString(1, dept.getDeptName());
             ps.setString(2, dept.getDeptPhone());
             ps.setString(3, dept.getLocation());
             ps.setString(4, dept.getStatus());
-            try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? rs.getInt(1) : 0;
-            }
-        }
+        });
     }
 
-    /**
-     * 按 dept_id 修改科室名称、电话和位置，返回是否至少更新一行。
-     */
     public boolean update(Connection conn, Dept dept) throws SQLException {
         String sql = "update dept set dept_name=?, dept_phone=?, location=? where dept_id=?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -106,9 +130,6 @@ public class DeptDao {
         }
     }
 
-    /**
-     * 按 dept_id 修改科室状态，返回是否至少更新一行。
-     */
     public boolean updateStatus(Connection conn, int deptId, String status) throws SQLException {
         String sql = "update dept set status=? where dept_id=?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -118,9 +139,13 @@ public class DeptDao {
         }
     }
 
-    /**
-     * 将当前结果行映射为 Dept 实体。
-     */
+    private static int bind(PreparedStatement ps, List<Object> params) throws SQLException {
+        for (int i = 0; i < params.size(); i++) {
+            ps.setObject(i + 1, params.get(i));
+        }
+        return params.size() + 1;
+    }
+
     private Dept mapRow(ResultSet rs) throws SQLException {
         Dept dept = new Dept();
         dept.setDeptId(rs.getInt("dept_id"));

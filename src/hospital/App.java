@@ -1,13 +1,15 @@
 package hospital;
 
-import com.formdev.flatlaf.FlatLightLaf;
+import com.formdev.flatlaf.themes.FlatMacLightLaf;
 import hospital.ui.LoginFrame;
 import hospital.ui.common.UiTheme;
 
+import javax.swing.JDialog;
+import javax.swing.JFrame;
 import javax.swing.SwingUtilities;
 
 /**
- * 程序入口：安装 FlatLaf 浅色主题与全局视觉参数后打开登录窗口。
+ * 纯 Swing 桌面版入口：启用 FlatMac 现代主题与一体化窗口标题栏，支持运行期一键切换浅色/暗黑模式。
  */
 public class App {
 
@@ -15,15 +17,15 @@ public class App {
     }
 
     public static void main(String[] args) {
+        System.setProperty("flatlaf.useWindowDecorations", "true");
+        System.setProperty("flatlaf.menuBarEmbedded", "true");
         SwingUtilities.invokeLater(App::start);
     }
 
-    /**
-     * 初始化界面环境并显示登录窗。
-     * 顺序不可颠倒：先装 FlatLaf，再由 UiTheme 覆盖具体视觉参数。
-     */
     private static void start() {
-        FlatLightLaf.setup();
+        FlatMacLightLaf.setup();
+        JFrame.setDefaultLookAndFeelDecorated(true);
+        JDialog.setDefaultLookAndFeelDecorated(true);
         UiTheme.apply();
         new LoginFrame().setVisible(true);
     }

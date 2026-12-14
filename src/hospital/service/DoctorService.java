@@ -2,36 +2,42 @@ package hospital.service;
 
 import hospital.dao.DeptDao;
 import hospital.dao.DoctorDao;
+import hospital.entity.Dept;
 import hospital.entity.Doctor;
+import hospital.entity.PageResult;
 import hospital.util.DBUtil;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.List;
 
 /**
- * 医生业务类：负责医生查询、新增、修改与在职状态维护，并校验职称、挂号费和所属科室。
+ * 医生业务类：分页查询、UTF-8 字节长度校验、科室启用状态校验与管理员权限校验。
  */
 public class DoctorService {
 
     private final DoctorDao doctorDao = new DoctorDao();
     private final DeptDao deptDao = new DeptDao();
 
-    /**
-     * 查询全部医生。
-     */
     public List<Doctor> listAll() {
         try (Connection conn = DBUtil.getConnection()) {
             return doctorDao.findAll(conn);
         } catch (SQLException e) {
-            throw new BusinessException("查询医生失败：" + e.getMessage(), e);
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询医生", e), e);
         }
     }
 
-    /**
-     * 查询指定科室下在职的医生。
-     */
+    public PageResult<Doctor> searchPage(Integer deptId, String keyword, String status, int page, int pageSize) {
+        String st = status == null || status.isBlank() ? null : requireStatus(status);
+        try (Connection conn = DBUtil.getConnection()) {
+            return doctorDao.searchPage(conn, deptId, keyword, st, page, pageSize);
+        } catch (SQLException e) {
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询医生", e), e);
+        }
+    }
+
     public List<Doctor> listByDept(int deptId) {
         if (deptId <= 0) {
             throw new BusinessException("科室编号非法：" + deptId);
@@ -39,13 +45,10 @@ public class DoctorService {
         try (Connection conn = DBUtil.getConnection()) {
             return doctorDao.findActiveByDept(conn, deptId);
         } catch (SQLException e) {
-            throw new BusinessException("查询医生失败：" + e.getMessage(), e);
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询科室医生", e), e);
         }
     }
 
-    /**
-     * 按编号查询医生，不存在时抛出业务异常。
-     */
     public Doctor get(int doctorId) {
         if (doctorId <= 0) {
             throw new BusinessException("医生编号非法：" + doctorId);
@@ -57,14 +60,19 @@ public class DoctorService {
             }
             return doctor;
         } catch (SQLException e) {
-            throw new BusinessException("查询医生失败：" + e.getMessage(), e);
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询医生", e), e);
         }
     }
 
-    /**
-     * 新增医生，返回新医生编号；姓名、职称、挂号费和所属科室均在此校验。
-     */
     public int create(Doctor d) {
+        return createInternal(d, null);
+    }
+
+    public int create(Doctor d, int operatorId) {
+        return createInternal(d, operatorId);
+    }
+
+    private int createInternal(Doctor d, Integer operatorId) {
         if (d == null) {
             throw new BusinessException("医生信息不能为空");
         }
@@ -74,51 +82,56 @@ public class DoctorService {
         }
         String title = requireTitle(d.getTitle());
         BigDecimal regFee = requireRegFee(d.getRegFee());
+        String phone = trimToNull(d.getPhone());
+        validateLengths(name, phone);
         String status = d.getStatus() == null || d.getStatus().trim().isEmpty()
                 ? "在职" : requireStatus(d.getStatus());
 
         d.setDoctorName(name);
         d.setTitle(title);
         d.setRegFee(regFee);
-        d.setPhone(trimToNull(d.getPhone()));
+        d.setPhone(phone);
         d.setStatus(status);
 
-        Connection conn = null;
         try {
-            conn = DBUtil.getConnection();
-            conn.setAutoCommit(false);
-
-            if (deptDao.findById(conn, d.getDeptId()) == null) {
-                throw new BusinessException("所属科室不存在");
-            }
-            int doctorId = doctorDao.insert(conn, d);
-            if (doctorId <= 0) {
-                throw new SQLException("未取回新增医生的编号");
-            }
-
-            conn.commit();
+            int doctorId = DBUtil.inTransaction(conn -> {
+                if (operatorId != null) {
+                    AuthGuard.requireAdmin(conn, operatorId);
+                }
+                Dept dept = deptDao.findById(conn, d.getDeptId());
+                if (dept == null) {
+                    throw new BusinessException("所属科室不存在");
+                }
+                if (!"启用".equals(dept.getStatus())) {
+                    throw new BusinessException("所属科室已停用，请选择已启用的科室");
+                }
+                int id = doctorDao.insert(conn, d);
+                if (id <= 0) {
+                    throw new SQLException("未取回新增医生的编号");
+                }
+                return id;
+            });
             d.setDoctorId(doctorId);
             return doctorId;
+        } catch (BusinessException e) {
+            throw e;
         } catch (SQLException e) {
-            if (conn != null) {
-                try {
-                    conn.rollback();
-                } catch (SQLException ignored) {
-                }
-            }
-            if (isUniqueViolation(e)) {
+            if (DBUtil.isUniqueViolation(e)) {
                 throw new BusinessException("该医生信息已存在", e);
             }
-            throw new BusinessException("新增医生失败：" + e.getMessage(), e);
-        } finally {
-            DBUtil.close(conn);
+            throw new BusinessException(DBUtil.friendlySqlMessage("新增医生", e), e);
         }
     }
 
-    /**
-     * 修改医生姓名、科室、职称、挂号费、电话和状态。
-     */
     public void update(Doctor d) {
+        updateInternal(d, null);
+    }
+
+    public void update(Doctor d, int operatorId) {
+        updateInternal(d, operatorId);
+    }
+
+    private void updateInternal(Doctor d, Integer operatorId) {
         if (d == null) {
             throw new BusinessException("医生信息不能为空");
         }
@@ -131,86 +144,88 @@ public class DoctorService {
         }
         String title = requireTitle(d.getTitle());
         BigDecimal regFee = requireRegFee(d.getRegFee());
+        String phone = trimToNull(d.getPhone());
+        validateLengths(name, phone);
 
-        Connection conn = null;
         try {
-            conn = DBUtil.getConnection();
-            conn.setAutoCommit(false);
-
-            Doctor existing = doctorDao.findById(conn, d.getDoctorId());
-            if (existing == null) {
-                throw new BusinessException("医生不存在");
-            }
-            if (deptDao.findById(conn, d.getDeptId()) == null) {
-                throw new BusinessException("所属科室不存在");
-            }
-            String status = d.getStatus() == null || d.getStatus().trim().isEmpty()
-                    ? existing.getStatus() : requireStatus(d.getStatus());
-
-            d.setDoctorName(name);
-            d.setTitle(title);
-            d.setRegFee(regFee);
-            d.setPhone(trimToNull(d.getPhone()));
-            d.setStatus(status);
-            if (!doctorDao.update(conn, d)) {
-                throw new BusinessException("医生信息修改失败，请刷新后重试");
-            }
-
-            conn.commit();
-        } catch (SQLException e) {
-            if (conn != null) {
-                try {
-                    conn.rollback();
-                } catch (SQLException ignored) {
+            DBUtil.inTransactionVoid(conn -> {
+                if (operatorId != null) {
+                    AuthGuard.requireAdmin(conn, operatorId);
                 }
-            }
-            if (isUniqueViolation(e)) {
+                Doctor existing = doctorDao.findById(conn, d.getDoctorId());
+                if (existing == null) {
+                    throw new BusinessException("医生不存在");
+                }
+                Dept targetDept = deptDao.findById(conn, d.getDeptId());
+                if (targetDept == null) {
+                    throw new BusinessException("所属科室不存在");
+                }
+                if (existing.getDeptId() != d.getDeptId() && !"启用".equals(targetDept.getStatus())) {
+                    throw new BusinessException("目标科室已停用，无法将医生调入停用科室");
+                }
+                String status = d.getStatus() == null || d.getStatus().trim().isEmpty()
+                        ? existing.getStatus() : requireStatus(d.getStatus());
+
+                d.setDoctorName(name);
+                d.setTitle(title);
+                d.setRegFee(regFee);
+                d.setPhone(phone);
+                d.setStatus(status);
+                if (!doctorDao.update(conn, d)) {
+                    throw new BusinessException("医生信息修改失败，请刷新后重试");
+                }
+            });
+        } catch (BusinessException e) {
+            throw e;
+        } catch (SQLException e) {
+            if (DBUtil.isUniqueViolation(e)) {
                 throw new BusinessException("该医生信息已存在", e);
             }
-            throw new BusinessException("修改医生失败：" + e.getMessage(), e);
-        } finally {
-            DBUtil.close(conn);
+            throw new BusinessException(DBUtil.friendlySqlMessage("修改医生", e), e);
         }
     }
 
-    /**
-     * 修改医生在职状态，status 只允许“在职/离职”。
-     */
     public void changeStatus(int doctorId, String status) {
+        changeStatusInternal(doctorId, status, null);
+    }
+
+    public void changeStatus(int doctorId, String status, int operatorId) {
+        changeStatusInternal(doctorId, status, operatorId);
+    }
+
+    private void changeStatusInternal(int doctorId, String status, Integer operatorId) {
         if (doctorId <= 0) {
             throw new BusinessException("医生编号非法：" + doctorId);
         }
         String value = requireStatus(status);
-
-        Connection conn = null;
         try {
-            conn = DBUtil.getConnection();
-            conn.setAutoCommit(false);
-
-            if (doctorDao.findById(conn, doctorId) == null) {
-                throw new BusinessException("医生不存在");
-            }
-            if (!doctorDao.updateStatus(conn, doctorId, value)) {
-                throw new BusinessException("医生状态修改失败，请刷新后重试");
-            }
-
-            conn.commit();
-        } catch (SQLException e) {
-            if (conn != null) {
-                try {
-                    conn.rollback();
-                } catch (SQLException ignored) {
+            DBUtil.inTransactionVoid(conn -> {
+                if (operatorId != null) {
+                    AuthGuard.requireAdmin(conn, operatorId);
                 }
-            }
-            throw new BusinessException("修改医生状态失败：" + e.getMessage(), e);
-        } finally {
-            DBUtil.close(conn);
+                if (doctorDao.findById(conn, doctorId) == null) {
+                    throw new BusinessException("医生不存在");
+                }
+                if (!doctorDao.updateStatus(conn, doctorId, value)) {
+                    throw new BusinessException("医生状态修改失败，请刷新后重试");
+                }
+            });
+        } catch (BusinessException e) {
+            throw e;
+        } catch (SQLException e) {
+            throw new BusinessException(DBUtil.friendlySqlMessage("修改医生状态", e), e);
         }
     }
 
-    /**
-     * 校验文本必填并去除首尾空白。
-     */
+    private void validateLengths(String name, String phone) {
+        try {
+            DBUtil.checkUtf8MaxBytes(name, 60, "医生姓名");
+            DBUtil.checkUtf8MaxBytes(phone, 20, "医生电话");
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(e.getMessage());
+        }
+    }
+
     private String requireText(String value, String message) {
         String trimmed = value == null ? "" : value.trim();
         if (trimmed.isEmpty()) {
@@ -219,9 +234,6 @@ public class DoctorService {
         return trimmed;
     }
 
-    /**
-     * 校验职称只能是表结构规定的四种。
-     */
     private String requireTitle(String title) {
         String value = title == null ? "" : title.trim();
         if (value.isEmpty()) {
@@ -234,22 +246,18 @@ public class DoctorService {
         return value;
     }
 
-    /**
-     * 校验挂号费必须大于 0，不依赖数据库 CHECK 约束报错。
-     */
     private BigDecimal requireRegFee(BigDecimal regFee) {
         if (regFee == null) {
             throw new BusinessException("挂号费不能为空");
         }
-        if (regFee.compareTo(BigDecimal.ZERO) <= 0) {
-            throw new BusinessException("挂号费必须大于 0");
+        if (regFee.compareTo(BigDecimal.ZERO) <= 0
+                || regFee.compareTo(new BigDecimal("999999.99")) > 0
+                || regFee.stripTrailingZeros().scale() > 2) {
+            throw new BusinessException("挂号费必须在 0.01 至 999999.99 元之间，且最多两位小数");
         }
-        return regFee;
+        return regFee.setScale(2, RoundingMode.HALF_UP);
     }
 
-    /**
-     * 校验医生状态枚举值。
-     */
     private String requireStatus(String status) {
         String value = status == null ? "" : status.trim();
         if (value.isEmpty()) {
@@ -261,21 +269,11 @@ public class DoctorService {
         return value;
     }
 
-    /**
-     * 可空文本去空白，空串转 null。
-     */
     private String trimToNull(String value) {
         if (value == null) {
             return null;
         }
         String trimmed = value.trim();
         return trimmed.isEmpty() ? null : trimmed;
-    }
-
-    /**
-     * 判断是否为唯一约束冲突。
-     */
-    private static boolean isUniqueViolation(SQLException e) {
-        return "23505".equals(e.getSQLState());
     }
 }

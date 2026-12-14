@@ -2,6 +2,8 @@ package hospital.ui.module;
 
 import hospital.entity.stat.DailyPaymentStat;
 import hospital.service.StatsService;
+import hospital.ui.common.AsyncRunner;
+import hospital.ui.common.CsvExporter;
 import hospital.ui.common.DateSpinner;
 import hospital.ui.common.TableUtil;
 import hospital.ui.common.UiTheme;
@@ -18,15 +20,16 @@ import javax.swing.table.DefaultTableCellRenderer;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
-import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.awt.Font;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 日结汇总面板：按支付方式汇总当日收费金额，退费记负数，并给出合计笔数与净收入。
+ * 日结汇总面板：异步统计、收退分账展示（支持跨日退费净额为负红字标示）、快捷日期切换及 CSV 导出。
  */
 public class DailySummaryPanel extends JPanel {
 
@@ -35,10 +38,13 @@ public class DailySummaryPanel extends JPanel {
     private static final int AMOUNT_COLUMN = 5;
 
     private final StatsService statsService = new StatsService();
+    private final AsyncRunner.SerialLoader loader = new AsyncRunner.SerialLoader();
 
     private final DateSpinner dateSpinner = new DateSpinner(LocalDate.now());
     private final JTable table = TableUtil.createReadOnlyTable(COLUMNS);
-    private final JLabel summaryLabel = new JLabel("收款 0 笔，退款 0 笔，净额 0.00 元");
+    private final JLabel summaryLabel = new JLabel("正在加载日结数据…");
+    private final JButton statButton = new JButton("统计");
+    private final JButton exportButton = new JButton("导出 CSV");
 
     public DailySummaryPanel() {
         setLayout(new BorderLayout(0, 8));
@@ -49,32 +55,49 @@ public class DailySummaryPanel extends JPanel {
         add(buildSummaryBar(), BorderLayout.SOUTH);
 
         installAmountRenderer();
-        reload();
+        reloadAsync();
     }
 
     private JPanel buildQueryBar() {
         JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
-        bar.add(new JLabel("日期："));
+        bar.add(new JLabel("日结日期："));
         bar.add(dateSpinner);
-        JButton statButton = new JButton("统计");
-        statButton.addActionListener(e -> reload());
+        statButton.addActionListener(e -> reloadAsync());
+        JButton todayBtn = new JButton("今日");
+        todayBtn.addActionListener(e -> {
+            dateSpinner.setLocalDate(LocalDate.now());
+            reloadAsync();
+        });
+        JButton yesterdayBtn = new JButton("昨日");
+        yesterdayBtn.addActionListener(e -> {
+            dateSpinner.setLocalDate(LocalDate.now().minusDays(1));
+            reloadAsync();
+        });
+        exportButton.addActionListener(e -> CsvExporter.exportTable(this, table,
+                "日结汇总_" + dateSpinner.getLocalDate()));
         bar.add(statButton);
+        bar.add(todayBtn);
+        bar.add(yesterdayBtn);
+        bar.add(exportButton);
         return bar;
     }
 
     private JScrollPane buildTableArea() {
         JScrollPane scrollPane = new JScrollPane(table);
-        scrollPane.setBorder(UiTheme.tableTitle("按支付方式汇总"));
+        scrollPane.setBorder(UiTheme.tableTitle("按支付方式日结汇总（收款按收费日、退款按退费日分别入账）"));
         return scrollPane;
     }
 
     private JPanel buildSummaryBar() {
-        JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
+        JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 10));
+        bar.setOpaque(false);
+        bar.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, UiTheme.BORDER));
+        summaryLabel.setFont(UiTheme.font(Font.PLAIN, 13));
+        summaryLabel.setForeground(UiTheme.TEXT_PRIMARY);
         bar.add(summaryLabel);
         return bar;
     }
 
-    /** 金额为负数的行用红色显示。 */
     private void installAmountRenderer() {
         DefaultTableCellRenderer renderer = new DefaultTableCellRenderer() {
             @Override
@@ -92,35 +115,52 @@ public class DailySummaryPanel extends JPanel {
         for (int i = 0; i < table.getColumnCount(); i++) {
             table.getColumnModel().getColumn(i).setCellRenderer(renderer);
         }
-        table.getColumnModel().getColumn(0).setPreferredWidth(160);
-        table.getColumnModel().getColumn(1).setPreferredWidth(80);
-        table.getColumnModel().getColumn(2).setPreferredWidth(140);
-        table.setPreferredScrollableViewportSize(new Dimension(0, 0));
     }
 
-    private void reload() {
+    private void reloadAsync() {
         LocalDate date = dateSpinner.getLocalDate();
-        try {
-            List<DailyPaymentStat> list = statsService.dailySummary(date);
-            List<Object[]> data = new ArrayList<>();
-            BigDecimal total = BigDecimal.ZERO;
-            int payments = 0;
-            int refunds = 0;
-            for (DailyPaymentStat stat : list) {
-                total = total.add(stat.netAmount());
-                payments += stat.paymentCount();
-                refunds += stat.refundCount();
-                data.add(new Object[]{stat.method(), stat.paymentCount(), stat.paymentAmount(),
-                        stat.refundCount(), stat.refundAmount(), stat.netAmount()});
-            }
-            TableUtil.fillRows(table, data);
-            summaryLabel.setText("收款 " + payments + " 笔，退款 " + refunds
-                    + " 笔，净额 " + total.setScale(2).toPlainString() + " 元");
-        } catch (Exception e) {
-            UiUtil.showException(this, e);
-            summaryLabel.setText("统计失败，请稍后重试");
-        }
+        loader.load(this,
+                () -> {
+                    summaryLabel.setText("正在汇总 " + date + " 的收退款明细…");
+                    TableUtil.setEmptyText(table, "正在统计中…");
+                },
+                () -> statsService.dailySummary(date),
+                list -> {
+                    List<Object[]> data = new ArrayList<>();
+                    BigDecimal payTotal = BigDecimal.ZERO;
+                    BigDecimal refTotal = BigDecimal.ZERO;
+                    BigDecimal netTotal = BigDecimal.ZERO;
+                    int payments = 0;
+                    int refunds = 0;
+                    for (DailyPaymentStat stat : list) {
+                        payTotal = payTotal.add(stat.paymentAmount());
+                        refTotal = refTotal.add(stat.refundAmount());
+                        netTotal = netTotal.add(stat.netAmount());
+                        payments += stat.paymentCount();
+                        refunds += stat.refundCount();
+                        data.add(new Object[]{
+                                stat.method(),
+                                stat.paymentCount(),
+                                stat.paymentAmount().setScale(2, RoundingMode.HALF_UP),
+                                stat.refundCount(),
+                                stat.refundAmount().setScale(2, RoundingMode.HALF_UP),
+                                stat.netAmount().setScale(2, RoundingMode.HALF_UP)
+                        });
+                    }
+                    TableUtil.setEmptyText(table, date + " 暂无收退费记录");
+                    TableUtil.fillRows(table, data);
+                    summaryLabel.setText(date + " 合计：收款 " + payments + " 笔（¥"
+                            + payTotal.setScale(2, RoundingMode.HALF_UP).toPlainString()
+                            + "）  |  退款 " + refunds + " 笔（¥"
+                            + refTotal.setScale(2, RoundingMode.HALF_UP).toPlainString()
+                            + "）  |  当日净额：¥" + netTotal.setScale(2, RoundingMode.HALF_UP).toPlainString());
+                    summaryLabel.setForeground(netTotal.signum() < 0 ? COLOR_NEGATIVE : UiTheme.PRIMARY_DARK);
+                },
+                err -> {
+                    TableUtil.setEmptyText(table, "统计失败，请重试");
+                    summaryLabel.setText("统计失败：" + AsyncRunner.resolveMessage(err));
+                    summaryLabel.setForeground(UiTheme.DANGER);
+                    UiUtil.showThrowable(this, err);
+                });
     }
-
-
 }

@@ -1,6 +1,8 @@
 package hospital.dao;
 
 import hospital.entity.Doctor;
+import hospital.entity.PageResult;
+import hospital.util.DBUtil;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -10,14 +12,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 医生数据访问类。
- * 本类不管理连接与事务，由 Service 传入 Connection。
+ * 医生数据访问类（双库兼容：openGauss + MySQL 8.4）。
  */
 public class DoctorDao {
 
-    /**
-     * 查询全部医生，联合 dept 回填 dept_name，按 doctor_id 升序返回。
-     */
     public List<Doctor> findAll(Connection conn) throws SQLException {
         String sql = "select d.doctor_id, d.doctor_name, d.dept_id, d.title, "
                 + "d.reg_fee, d.phone, d.status, dp.dept_name "
@@ -33,9 +31,58 @@ public class DoctorDao {
         return list;
     }
 
-    /**
-     * 查询指定科室下状态为“在职”的医生，按职称、doctor_id 排序返回。
-     */
+    public PageResult<Doctor> searchPage(Connection conn, Integer deptId, String keyword, String status,
+                                         int page, int pageSize) throws SQLException {
+        StringBuilder where = new StringBuilder(" where 1=1");
+        List<Object> params = new ArrayList<>();
+        if (deptId != null && deptId > 0) {
+            where.append(" and d.dept_id=?");
+            params.add(deptId);
+        }
+        if (keyword != null && !keyword.isBlank()) {
+            where.append(" and (d.doctor_name like ? escape '!' or d.title like ? escape '!' or d.phone like ? escape '!')");
+            String pattern = DBUtil.toLikePattern(keyword.trim());
+            params.add(pattern);
+            params.add(pattern);
+            params.add(pattern);
+        }
+        if (status != null && !status.isBlank()) {
+            where.append(" and d.status=?");
+            params.add(status.trim());
+        }
+
+        int total;
+        String countSql = "select count(*) from doctor d join dept dp on d.dept_id=dp.dept_id" + where;
+        try (PreparedStatement ps = conn.prepareStatement(countSql)) {
+            bind(ps, params);
+            try (ResultSet rs = ps.executeQuery()) {
+                total = rs.next() ? rs.getInt(1) : 0;
+            }
+        }
+
+        int safePageSize = Math.max(1, pageSize);
+        int maxPage = total == 0 ? 1 : (total + safePageSize - 1) / safePageSize;
+        int safePage = Math.max(1, Math.min(page, maxPage));
+        int offset = (safePage - 1) * safePageSize;
+
+        List<Doctor> items = new ArrayList<>();
+        String sql = "select d.doctor_id, d.doctor_name, d.dept_id, d.title, "
+                + "d.reg_fee, d.phone, d.status, dp.dept_name "
+                + "from doctor d join dept dp on d.dept_id=dp.dept_id"
+                + where + " order by d.doctor_id limit ? offset ?";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            int idx = bind(ps, params);
+            ps.setInt(idx, safePageSize);
+            ps.setInt(idx + 1, offset);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    items.add(mapRow(rs));
+                }
+            }
+        }
+        return new PageResult<>(items, safePage, safePageSize, total);
+    }
+
     public List<Doctor> findActiveByDept(Connection conn, int deptId) throws SQLException {
         String sql = "select d.doctor_id, d.doctor_name, d.dept_id, d.title, "
                 + "d.reg_fee, d.phone, d.status, dp.dept_name "
@@ -54,9 +101,6 @@ public class DoctorDao {
         return list;
     }
 
-    /**
-     * 按主键查询医生，联合 dept 回填 dept_name，不存在时返回 null。
-     */
     public Doctor findById(Connection conn, int doctorId) throws SQLException {
         String sql = "select d.doctor_id, d.doctor_name, d.dept_id, d.title, "
                 + "d.reg_fee, d.phone, d.status, dp.dept_name "
@@ -70,28 +114,19 @@ public class DoctorDao {
         }
     }
 
-    /**
-     * 新增医生，使用 RETURNING doctor_id 取回数据库生成的主键。
-     */
     public int insert(Connection conn, Doctor doctor) throws SQLException {
         String sql = "insert into doctor (doctor_name, dept_id, title, reg_fee, phone, status) "
-                + "values (?, ?, ?, ?, ?, ?) returning doctor_id";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                + "values (?, ?, ?, ?, ?, ?)";
+        return DBUtil.executeInsertReturningId(conn, sql, "doctor_id", ps -> {
             ps.setString(1, doctor.getDoctorName());
             ps.setInt(2, doctor.getDeptId());
             ps.setString(3, doctor.getTitle());
             ps.setBigDecimal(4, doctor.getRegFee());
             ps.setString(5, doctor.getPhone());
             ps.setString(6, doctor.getStatus());
-            try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? rs.getInt(1) : 0;
-            }
-        }
+        });
     }
 
-    /**
-     * 按 doctor_id 修改医生姓名、科室、职称、挂号费、电话和状态，返回是否至少更新一行。
-     */
     public boolean update(Connection conn, Doctor doctor) throws SQLException {
         String sql = "update doctor set doctor_name=?, dept_id=?, title=?, "
                 + "reg_fee=?, phone=?, status=? where doctor_id=?";
@@ -107,9 +142,6 @@ public class DoctorDao {
         }
     }
 
-    /**
-     * 按 doctor_id 修改医生状态（在职/离职），返回是否至少更新一行。
-     */
     public boolean updateStatus(Connection conn, int doctorId, String status) throws SQLException {
         String sql = "update doctor set status=? where doctor_id=?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -119,9 +151,18 @@ public class DoctorDao {
         }
     }
 
-    /**
-     * 将当前结果行映射为 Doctor 实体，并回填联表取得的 dept_name。
-     */
+    private static int bind(PreparedStatement ps, List<Object> params) throws SQLException {
+        for (int i = 0; i < params.size(); i++) {
+            Object v = params.get(i);
+            if (v instanceof Integer iv) {
+                ps.setInt(i + 1, iv);
+            } else {
+                ps.setString(i + 1, String.valueOf(v));
+            }
+        }
+        return params.size() + 1;
+    }
+
     private Doctor mapRow(ResultSet rs) throws SQLException {
         Doctor doctor = new Doctor();
         doctor.setDoctorId(rs.getInt("doctor_id"));

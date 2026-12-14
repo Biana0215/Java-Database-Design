@@ -1,0 +1,17 @@
+# ==============================================================================
+# 医院挂号系统 · openGauss 连接配置模板（默认团队共享库）
+# 使用方法：复制本文件为 db.properties 放在启动脚本同目录，并填写真实主机、端口、账号与密码。
+# 安全警告：真实 db.properties 含有凭据，严禁上传 Git、严禁打入组员共享压缩包！
+# ==============================================================================
+
+driver=org.opengauss.Driver
+
+# 1) 教学演示模式（TLS 加密传输，不校验服务器证书身份）：
+url=jdbc:opengauss://<数据库主机>:<端口>/hospital?sslmode=require
+
+# 2) 推荐安全模式（TLS 校验 CA 证书链，或 verify-full 同时校验主机名）：
+# url=jdbc:opengauss://<数据库主机>:<端口>/hospital?sslmode=verify-ca&sslrootcert=<CA证书绝对路径>
+# url=jdbc:opengauss://<数据库主机>:<端口>/hospital?sslmode=verify-full&sslrootcert=<CA证书绝对路径>
+
+user=<数据库用户名>
+password=<数据库密码>

@@ -48,11 +48,11 @@ public record Glyph(String key, int size) implements Icon {
                 else {path(g,8,15,10,17,15,13);}
             }
             case "挂号", "今日挂号", "就诊确认" -> {
-                g.drawRoundRect(4,4,16,18,4,4);g.setColor(c.getBackground());g.fillRect(8,2,8,4);
-                g.setColor(c.getForeground());g.drawRoundRect(8,2,8,4,2,2);
+                g.drawRoundRect(4,5,16,17,4,4);
+                g.drawRoundRect(8,2,8,3,2,2);
                 if(key.equals("就诊确认")) path(g,8,13,11,16,16,10);
                 else if(key.equals("挂号")){path(g,8,14,16,14);path(g,12,10,12,18);}
-                else {path(g,8,11,16,11);path(g,8,16,14,16);}
+                else {path(g,8,12,16,12);path(g,8,17,14,17);}
             }
             case "退号", "退号率" -> {
                 path(g,3,4,3,10,9,10);g.drawArc(3,4,17,16,210,310);

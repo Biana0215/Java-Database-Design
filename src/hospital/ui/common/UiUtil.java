@@ -1,11 +1,14 @@
 package hospital.ui.common;
 
+import hospital.service.BusinessException;
+
 import javax.swing.JOptionPane;
 import javax.swing.JTextField;
 import java.awt.Component;
+import java.util.concurrent.ExecutionException;
 
 /**
- * 弹窗与输入取值的统一入口，界面层不再直接使用 JOptionPane。
+ * 弹窗与输入取值的统一入口，支持异常链解包以提供清晰中文错误反馈。
  */
 public final class UiUtil {
 
@@ -32,18 +35,12 @@ public final class UiUtil {
                 JOptionPane.WARNING_MESSAGE);
     }
 
-    /**
-     * 是/否确认框，选择“是”返回 true。
-     */
     public static boolean confirm(Component parent, String message) {
         int result = JOptionPane.showConfirmDialog(parent, text(message, ""), TITLE_CONFIRM,
                 JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
         return result == JOptionPane.YES_OPTION;
     }
 
-    /**
-     * 取输入框去掉首尾空白的文本，为空时返回 null，由调用方决定提示语。
-     */
     public static String requireText(JTextField field, String fieldName) {
         if (field == null) {
             return null;
@@ -55,18 +52,24 @@ public final class UiUtil {
         return value.trim();
     }
 
-    /**
-     * 展示异常：优先显示 message，没有则显示异常类名。
-     */
     public static void showException(Component parent, Exception e) {
-        if (e == null) {
-            error(parent, "发生未知错误");
+        showThrowable(parent, e);
+    }
+
+    public static void showThrowable(Component parent, Throwable error) {
+        if (error == null) {
+            error(parent, "发生未知错误，请稍后重试");
             return;
         }
-        String message = e.getMessage();
-        if (message == null || message.trim().isEmpty()) {
-            message = e.getClass().getSimpleName();
+        Throwable cur = error;
+        while (cur instanceof ExecutionException && cur.getCause() != null) {
+            cur = cur.getCause();
         }
+        if (cur instanceof BusinessException && cur.getMessage() != null && !cur.getMessage().isBlank()) {
+            error(parent, cur.getMessage());
+            return;
+        }
+        String message = AsyncRunner.resolveMessage(cur);
         error(parent, message);
     }
 

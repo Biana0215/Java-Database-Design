@@ -1,5 +1,6 @@
 package hospital.dao;
 
+import hospital.entity.PageResult;
 import hospital.entity.Registration;
 import hospital.util.DBUtil;
 
@@ -16,35 +17,40 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 挂号单数据访问类。
- * 本类不管理连接与事务，由 Service 传入 Connection。
+ * 挂号单数据访问类（双库兼容：openGauss + MySQL 8.4）。
+ * 修复原版 findStoppedPending 中 MySQL 不支持的 strpos()，新增单表 FOR UPDATE 行锁与真分页查询。
  */
 public class RegistrationDao {
 
-    // 挂号单查询公共字段与联表关系，用于回填患者姓名、医生姓名、就诊日期与时段
-    private static final String SELECT_COLUMNS =
-            "select r.reg_id, r.patient_id, r.slot_id, r.reg_time, r.reg_type, "
-                    + "r.reg_fee, r.status, r.operator_id, r.refund_time, r.refund_reason, "
-                    + "r.base_reg_fee, r.fee_adjust_reason, u.username as refund_operator_name, "
-                    + "p.patient_name, d.doctor_name, s.work_date, s.period, c.amount as charged_amount, c.status as charge_status "
-                    + "from registration r "
+    private static final String FROM_JOINS =
+            " from registration r "
                     + "join patient p on r.patient_id=p.patient_id "
                     + "join slot sl on r.slot_id=sl.slot_id "
                     + "join schedule s on sl.schedule_id=s.schedule_id "
+                    + "join dept dp on s.dept_id=dp.dept_id "
                     + "join doctor d on s.doctor_id=d.doctor_id "
+                    + "left join sys_user op on r.operator_id=op.user_id "
                     + "left join sys_user u on r.refund_operator_id=u.user_id "
                     + "left join charge c on c.reg_id=r.reg_id";
 
-    /**
-     * 新增挂号单，使用 RETURNING reg_id 取回数据库生成的主键。
-     * reg_time 传入 null 时用数据库 CURRENT_TIMESTAMP 兜底，避免覆盖列默认值。
-     */
+    private static final String SELECT_COLUMNS =
+            "select r.reg_id, r.patient_id, r.slot_id, r.reg_time, r.reg_type, "
+                    + "r.reg_fee, r.status, r.operator_id, r.refund_time, r.refund_reason, "
+                    + "r.base_reg_fee, r.fee_adjust_reason, "
+                    + "op.username as operator_name, u.username as refund_operator_name, "
+                    + "p.patient_name, p.gender as patient_gender, p.phone as patient_phone, "
+                    + "d.doctor_name, dp.dept_name, s.work_date, s.period, s.status as schedule_status, "
+                    + "sl.seq_no as slot_seq_no, "
+                    + "c.amount as charged_amount, c.status as charge_status, "
+                    + "c.pay_method as charge_pay_method, c.pay_time as charge_pay_time, "
+                    + "c.refund_time as charge_refund_time"
+                    + FROM_JOINS;
+
     public int insert(Connection conn, Registration registration) throws SQLException {
         String sql = "insert into registration (patient_id, slot_id, reg_time, reg_type, "
                 + "reg_fee, status, operator_id, refund_time, refund_reason, base_reg_fee, fee_adjust_reason) "
-                + "values (?, ?, coalesce(?, current_timestamp), ?, ?, ?, ?, ?, ?, ?, ?) "
-                + "returning reg_id";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                + "values (?, ?, coalesce(?, current_timestamp), ?, ?, ?, ?, ?, ?, ?, ?)";
+        return DBUtil.executeInsertReturningId(conn, sql, "reg_id", ps -> {
             ps.setInt(1, registration.getPatientId());
             ps.setInt(2, registration.getSlotId());
             setNullableTimestamp(ps, 3, registration.getRegTime());
@@ -60,15 +66,9 @@ public class RegistrationDao {
             ps.setString(9, registration.getRefundReason());
             ps.setBigDecimal(10, registration.getBaseRegFee());
             ps.setString(11, registration.getFeeAdjustReason());
-            try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? rs.getInt(1) : 0;
-            }
-        }
+        });
     }
 
-    /**
-     * 按主键查询挂号单，联表回填 patient_name、doctor_name，不存在时返回 null。
-     */
     public Registration findById(Connection conn, int regId) throws SQLException {
         String sql = SELECT_COLUMNS + " where r.reg_id=?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -80,32 +80,223 @@ public class RegistrationDao {
     }
 
     /**
-     * 组合查询挂号单，患者、日期、医生、状态条件均可为 null；
-     * 日期条件使用 reg_time >= 当天 AND reg_time < 次日，避免对时间列 CAST；
-     * 联表回填 patient_name、doctor_name，按 reg_time 倒序最多返回 500 条。
+     * 仅锁定 registration 单表行以读取最新已提交状态（兼容 openGauss 与 MySQL 8.4 REPEATABLE-READ）。
+     * 注意：不带 LEFT JOIN，避免 openGauss/PostgreSQL 报外连接不可加 FOR UPDATE 的错误。
      */
+    public Registration findByIdForUpdate(Connection conn, int regId) throws SQLException {
+        String sql = "select reg_id, patient_id, slot_id, reg_time, reg_type, reg_fee, status, "
+                + "operator_id, refund_time, refund_reason, base_reg_fee, fee_adjust_reason "
+                + "from registration where reg_id=? for update";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, regId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                Registration r = new Registration();
+                r.setRegId(rs.getInt("reg_id"));
+                r.setPatientId(rs.getInt("patient_id"));
+                r.setSlotId(rs.getInt("slot_id"));
+                r.setRegTime(DBUtil.toLocalDateTime(rs, "reg_time"));
+                r.setRegType(rs.getString("reg_type"));
+                r.setRegFee(rs.getBigDecimal("reg_fee"));
+                r.setStatus(rs.getString("status"));
+                int opId = rs.getInt("operator_id");
+                if (!rs.wasNull()) {
+                    r.setOperatorId(opId);
+                }
+                r.setRefundTime(DBUtil.toLocalDateTime(rs, "refund_time"));
+                r.setRefundReason(rs.getString("refund_reason"));
+                r.setBaseRegFee(rs.getBigDecimal("base_reg_fee"));
+                r.setFeeAdjustReason(rs.getString("fee_adjust_reason"));
+                return r;
+            }
+        }
+    }
+
+    /** 兼容原有调用：按单日挂号时间搜索（最多 500 条）。 */
     public List<Registration> search(Connection conn, Integer patientId, LocalDate date,
                                      Integer doctorId, String status) throws SQLException {
-        StringBuilder sql = new StringBuilder(SELECT_COLUMNS).append(" where 1=1");
+        return searchPage(conn, null, patientId, date, date, doctorId, status, null, false, 1, 500).items();
+    }
+
+    /**
+     * 综合双库分页查询：支持关键词（单号/患者姓名/证件号/电话/医生）、患者、挂号日期范围、
+     * 医生、挂号状态、收费状态（未收费/已收费/已退费）及停诊待处理模式。
+     */
+    public PageResult<Registration> searchPage(Connection conn, String keyword, Integer patientId,
+                                               LocalDate fromDate, LocalDate toDate, Integer doctorId,
+                                               String status, String chargeStatus, boolean stoppedPendingOnly,
+                                               int page, int pageSize) throws SQLException {
+        StringBuilder where = new StringBuilder(" where 1=1");
         List<Object> params = new ArrayList<>();
+
+        if (stoppedPendingOnly) {
+            where.append(" and s.status='停诊' and r.status='已挂号' and s.work_date>=?");
+            params.add(Date.valueOf(LocalDate.now()));
+        } else {
+            if (fromDate != null) {
+                where.append(" and r.reg_time >= ?");
+                params.add(Timestamp.valueOf(fromDate.atStartOfDay()));
+            }
+            if (toDate != null) {
+                where.append(" and r.reg_time < ?");
+                params.add(Timestamp.valueOf(toDate.plusDays(1).atStartOfDay()));
+            }
+            if (status != null && !status.isBlank()) {
+                where.append(" and r.status=?");
+                params.add(status.trim());
+            }
+        }
         if (patientId != null) {
-            sql.append(" and r.patient_id=?");
+            where.append(" and r.patient_id=?");
             params.add(patientId);
         }
-        if (date != null) {
-            sql.append(" and r.reg_time >= ? and r.reg_time < ?");
-            params.add(Date.valueOf(date));
-            params.add(Date.valueOf(date.plusDays(1)));
-        }
-        if (doctorId != null) {
-            sql.append(" and s.doctor_id=?");
+        if (doctorId != null && doctorId > 0) {
+            where.append(" and s.doctor_id=?");
             params.add(doctorId);
         }
-        if (status != null && !status.trim().isEmpty()) {
-            sql.append(" and r.status=?");
-            params.add(status.trim());
+        if (chargeStatus != null && !chargeStatus.isBlank()) {
+            String cs = chargeStatus.trim();
+            if ("未收费".equals(cs)) {
+                where.append(" and c.charge_id is null");
+            } else {
+                where.append(" and c.status=?");
+                params.add(cs);
+            }
         }
-        sql.append(" order by r.reg_time desc limit 500");
+        if (keyword != null && !keyword.isBlank()) {
+            String trimmed = keyword.trim();
+            String like = DBUtil.toLikePattern(trimmed);
+            if (trimmed.matches("\\d{1,9}")) {
+                where.append(" and (r.reg_id=? or p.patient_name like ? escape '!'"
+                        + " or p.phone like ? escape '!' or p.id_card like ? escape '!'"
+                        + " or d.doctor_name like ? escape '!')");
+                params.add(Integer.parseInt(trimmed));
+                params.add(like);
+                params.add(like);
+                params.add(like);
+                params.add(like);
+            } else {
+                where.append(" and (p.patient_name like ? escape '!'"
+                        + " or p.phone like ? escape '!' or p.id_card like ? escape '!'"
+                        + " or d.doctor_name like ? escape '!')");
+                params.add(like);
+                params.add(like);
+                params.add(like);
+                params.add(like);
+            }
+        }
+
+        int total;
+        try (PreparedStatement ps = conn.prepareStatement("select count(*)" + FROM_JOINS + where)) {
+            bindParams(ps, params);
+            try (ResultSet rs = ps.executeQuery()) {
+                total = rs.next() ? rs.getInt(1) : 0;
+            }
+        }
+
+        int safePageSize = Math.max(1, pageSize);
+        int maxPage = total == 0 ? 1 : (total + safePageSize - 1) / safePageSize;
+        int safePage = Math.max(1, Math.min(page, maxPage));
+        int offset = (safePage - 1) * safePageSize;
+
+        String order = stoppedPendingOnly ? " order by s.work_date asc, r.reg_id asc" : " order by r.reg_time desc, r.reg_id desc";
+        String sql = SELECT_COLUMNS + where + order + " limit ? offset ?";
+        List<Registration> list = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            int nextIndex = bindParams(ps, params);
+            ps.setInt(nextIndex, safePageSize);
+            ps.setInt(nextIndex + 1, offset);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    list.add(mapRow(rs));
+                }
+            }
+        }
+        return new PageResult<>(list, safePage, safePageSize, total);
+    }
+
+    /**
+     * 双库兼容停诊待退单查询：使用标准 LIKE ... ESCAPE '!' 替代 openGauss 独有的 strpos()。
+     */
+    public List<Registration> findStoppedPending(Connection conn, LocalDate from, String keyword)
+            throws SQLException {
+        String kw = keyword == null ? "" : keyword.trim();
+        String sql = SELECT_COLUMNS + " where s.status='停诊' and r.status='已挂号'"
+                + " and s.work_date>=?"
+                + (kw.isEmpty() ? "" : " and (p.patient_name like ? escape '!' or d.doctor_name like ? escape '!' or p.phone like ? escape '!')")
+                + " order by s.work_date, r.reg_id limit 500";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setDate(1, Date.valueOf(from));
+            if (!kw.isEmpty()) {
+                String pattern = DBUtil.toLikePattern(kw);
+                ps.setString(2, pattern);
+                ps.setString(3, pattern);
+                ps.setString(4, pattern);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                List<Registration> result = new ArrayList<>();
+                while (rs.next()) {
+                    result.add(mapRow(rs));
+                }
+                return result;
+            }
+        }
+    }
+
+    /** 统计某排班下仍处于“已挂号”状态的有效单数，用于停诊前影响评估。 */
+    public int countActiveRegisteredBySchedule(Connection conn, int scheduleId) throws SQLException {
+        String sql = "select count(*) from registration r join slot sl on sl.slot_id=r.slot_id "
+                + "where sl.schedule_id=? and r.status='已挂号'";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, scheduleId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : 0;
+            }
+        }
+    }
+
+    /** 统计今天及以后停诊排班下待退号单总数，供门诊概览预警。 */
+    public int countStoppedPending(Connection conn, LocalDate from) throws SQLException {
+        String sql = "select count(*) from registration r "
+                + "join slot sl on sl.slot_id=r.slot_id "
+                + "join schedule s on s.schedule_id=sl.schedule_id "
+                + "where s.status='停诊' and r.status='已挂号' and s.work_date>=?";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setDate(1, Date.valueOf(from));
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : 0;
+            }
+        }
+    }
+
+    public List<Registration> findByDoctorAndDate(Connection conn, int doctorId, LocalDate date)
+            throws SQLException {
+        return findByDoctorAndDate(conn, doctorId, date, null, null);
+    }
+
+    public List<Registration> findByDoctorAndDate(Connection conn, int doctorId, LocalDate date,
+                                                  String keyword, String statusFilter) throws SQLException {
+        StringBuilder sql = new StringBuilder(SELECT_COLUMNS)
+                .append(" where s.doctor_id=? and s.work_date=?")
+                .append(" and (s.status='正常' or r.status='已就诊')");
+        List<Object> params = new ArrayList<>();
+        params.add(doctorId);
+        params.add(Date.valueOf(date));
+        if (statusFilter != null && !statusFilter.isBlank()) {
+            sql.append(" and r.status=?");
+            params.add(statusFilter.trim());
+        } else {
+            sql.append(" and r.status <> '已退号'");
+        }
+        if (keyword != null && !keyword.isBlank()) {
+            String like = DBUtil.toLikePattern(keyword.trim());
+            sql.append(" and (p.patient_name like ? escape '!' or p.phone like ? escape '!')");
+            params.add(like);
+            params.add(like);
+        }
+        sql.append(" order by case when s.period='上午' then 0 else 1 end, sl.seq_no, r.reg_time");
 
         List<Registration> list = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
@@ -119,52 +310,6 @@ public class RegistrationDao {
         return list;
     }
 
-    public List<Registration> findStoppedPending(Connection conn, LocalDate from, String keyword)
-            throws SQLException {
-        String sql = SELECT_COLUMNS + " where s.status='停诊' and r.status='已挂号'"
-                + " and s.work_date>=?"
-                + (keyword.isEmpty() ? "" : " and strpos(p.patient_name, ?) > 0")
-                + " order by s.work_date, r.reg_id limit 500";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setDate(1, Date.valueOf(from));
-            if (!keyword.isEmpty()) {
-                ps.setString(2, keyword);
-            }
-            try (ResultSet rs = ps.executeQuery()) {
-                List<Registration> result = new ArrayList<>();
-                while (rs.next()) {
-                    result.add(mapRow(rs));
-                }
-                return result;
-            }
-        }
-    }
-
-    /**
-     * 查询指定医生、指定工作日的挂号单，联表回填展示字段，按挂号时间排序返回。
-     */
-    public List<Registration> findByDoctorAndDate(Connection conn, int doctorId, LocalDate date)
-            throws SQLException {
-        String sql = SELECT_COLUMNS
-                + " where s.doctor_id=? and s.work_date=?"
-                + " and (s.status='正常' or r.status='已就诊') order by r.reg_time";
-        List<Registration> list = new ArrayList<>();
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setInt(1, doctorId);
-            ps.setDate(2, Date.valueOf(date));
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    list.add(mapRow(rs));
-                }
-            }
-        }
-        return list;
-    }
-
-    /**
-     * 条件退号：仅当 status='已挂号' 时更新为 '已退号' 并记录退号时间、原因；
-     * 返回是否至少更新一行，false 表示状态已变化或单号不存在。
-     */
     public boolean markRefunded(Connection conn, int regId,
                                 LocalDateTime refundTime, String reason, int operatorId) throws SQLException {
         String sql = "update registration set status='已退号', refund_time=?, "
@@ -178,9 +323,6 @@ public class RegistrationDao {
         }
     }
 
-    /**
-     * 条件就诊确认：仅当 status='已挂号' 时更新为 '已就诊'，返回是否至少更新一行。
-     */
     public boolean markVisited(Connection conn, int regId) throws SQLException {
         String sql = "update registration set status='已就诊' "
                 + "where reg_id=? and status='已挂号'";
@@ -190,43 +332,46 @@ public class RegistrationDao {
         }
     }
 
-    /**
-     * 将当前结果行映射为 Registration 实体，并回填患者姓名、医生姓名。
-     */
     private Registration mapRow(ResultSet rs) throws SQLException {
-        Registration registration = new Registration();
-        registration.setRegId(rs.getInt("reg_id"));
-        registration.setPatientId(rs.getInt("patient_id"));
-        registration.setSlotId(rs.getInt("slot_id"));
-        registration.setRegTime(DBUtil.toLocalDateTime(rs, "reg_time"));
-        registration.setRegType(rs.getString("reg_type"));
-        registration.setRegFee(rs.getBigDecimal("reg_fee"));
-        registration.setBaseRegFee(rs.getBigDecimal("base_reg_fee"));
-        registration.setFeeAdjustReason(rs.getString("fee_adjust_reason"));
-        registration.setRefundOperatorName(rs.getString("refund_operator_name"));
-        registration.setChargedAmount(rs.getBigDecimal("charged_amount"));
-        registration.setChargeStatus(rs.getString("charge_status"));
-        registration.setStatus(rs.getString("status"));
+        Registration r = new Registration();
+        r.setRegId(rs.getInt("reg_id"));
+        r.setPatientId(rs.getInt("patient_id"));
+        r.setSlotId(rs.getInt("slot_id"));
+        r.setRegTime(DBUtil.toLocalDateTime(rs, "reg_time"));
+        r.setRegType(rs.getString("reg_type"));
+        r.setRegFee(rs.getBigDecimal("reg_fee"));
+        r.setBaseRegFee(rs.getBigDecimal("base_reg_fee"));
+        r.setFeeAdjustReason(rs.getString("fee_adjust_reason"));
+        r.setOperatorName(rs.getString("operator_name"));
+        r.setRefundOperatorName(rs.getString("refund_operator_name"));
+        r.setChargedAmount(rs.getBigDecimal("charged_amount"));
+        r.setChargeStatus(rs.getString("charge_status"));
+        r.setChargePayMethod(rs.getString("charge_pay_method"));
+        r.setChargePayTime(DBUtil.toLocalDateTime(rs, "charge_pay_time"));
+        r.setChargeRefundTime(DBUtil.toLocalDateTime(rs, "charge_refund_time"));
+        r.setStatus(rs.getString("status"));
         int operatorId = rs.getInt("operator_id");
         if (!rs.wasNull()) {
-            registration.setOperatorId(operatorId);
+            r.setOperatorId(operatorId);
         }
-        registration.setRefundTime(DBUtil.toLocalDateTime(rs, "refund_time"));
-        registration.setRefundReason(rs.getString("refund_reason"));
-        registration.setPatientName(rs.getString("patient_name"));
-        registration.setDoctorName(rs.getString("doctor_name"));
-        Date workDate = rs.getDate("work_date");
-        if (workDate != null) {
-            registration.setWorkDate(workDate.toLocalDate());
+        r.setRefundTime(DBUtil.toLocalDateTime(rs, "refund_time"));
+        r.setRefundReason(rs.getString("refund_reason"));
+        r.setPatientName(rs.getString("patient_name"));
+        r.setPatientGender(rs.getString("patient_gender"));
+        r.setPatientPhone(rs.getString("patient_phone"));
+        r.setDoctorName(rs.getString("doctor_name"));
+        r.setDeptName(rs.getString("dept_name"));
+        r.setWorkDate(DBUtil.toLocalDate(rs, "work_date"));
+        r.setPeriod(rs.getString("period"));
+        r.setScheduleStatus(rs.getString("schedule_status"));
+        int seqNo = rs.getInt("slot_seq_no");
+        if (!rs.wasNull()) {
+            r.setSlotSeqNo(seqNo);
         }
-        registration.setPeriod(rs.getString("period"));
-        return registration;
+        return r;
     }
 
-    /**
-     * 按参数实际类型依次绑定动态条件中的占位符。
-     */
-    private void bindParams(PreparedStatement ps, List<Object> params) throws SQLException {
+    private int bindParams(PreparedStatement ps, List<Object> params) throws SQLException {
         for (int i = 0; i < params.size(); i++) {
             Object value = params.get(i);
             int index = i + 1;
@@ -236,15 +381,15 @@ public class RegistrationDao {
                 ps.setString(index, stringValue);
             } else if (value instanceof Date dateValue) {
                 ps.setDate(index, dateValue);
+            } else if (value instanceof Timestamp tsValue) {
+                ps.setTimestamp(index, tsValue);
             } else {
                 ps.setObject(index, value);
             }
         }
+        return params.size() + 1;
     }
 
-    /**
-     * 设置可空的 TIMESTAMP 参数，null 时写入 SQL NULL。
-     */
     private void setNullableTimestamp(PreparedStatement ps, int index, LocalDateTime value)
             throws SQLException {
         if (value == null) {

@@ -15,7 +15,9 @@ import java.sql.SQLException;
 import java.time.LocalDateTime;
 
 /**
- * 收费业务类：负责按挂号单收费与收费单查询，金额取挂号时的挂号费快照。
+ * 收费业务类（双库强一致）：
+ * 严格按 schedule -> registration -> charge 顺序加行锁，
+ * 在 openGauss（READ COMMITTED）和 MySQL 8.4（REPEATABLE-READ）下均消除收费与退号并发脏读。
  */
 public class ChargeService {
 
@@ -24,9 +26,6 @@ public class ChargeService {
     private final SlotDao slotDao = new SlotDao();
     private final ScheduleDao scheduleDao = new ScheduleDao();
 
-    /**
-     * 按挂号单号查询收费单，未收费时抛出业务异常。
-     */
     public Charge getByRegId(int regId) {
         if (regId <= 0) {
             throw new BusinessException("挂号单编号非法：" + regId);
@@ -38,95 +37,79 @@ public class ChargeService {
             }
             return charge;
         } catch (SQLException e) {
-            throw new BusinessException("查询收费单失败：" + e.getMessage(), e);
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询收费单", e), e);
         }
     }
 
-    /**
-     * 对已挂号或已就诊的挂号单收费，返回收费单编号。
-     */
     public int charge(int regId, String payMethod, int operatorId) {
         if (regId <= 0) {
             throw new BusinessException("挂号单编号非法：" + regId);
         }
         String method = requirePayMethod(payMethod);
 
-        Connection conn = null;
         try {
-            conn = DBUtil.getConnection();
-            conn.setAutoCommit(false);
+            return DBUtil.inTransaction(conn -> {
+                AuthGuard.requireRegistrationOperator(conn, operatorId);
 
-            RegistrationService.requireRegistrationOperator(conn, operatorId);
-
-            // 挂号单必须存在
-            Registration registration = registrationDao.findById(conn, regId);
-            if (registration == null) {
-                throw new BusinessException("挂号单不存在");
-            }
-
-            // 锁住排班后校验停诊和挂号单状态
-            Slot slot = slotDao.findById(conn, registration.getSlotId());
-            if (slot == null) {
-                throw new BusinessException("号源或排班不存在");
-            }
-            Schedule schedule = scheduleDao.lockById(conn, slot.getScheduleId());
-            if (schedule == null) {
-                throw new BusinessException("号源或排班不存在");
-            }
-            if ("停诊".equals(schedule.getStatus())) {
-                throw new BusinessException("该排班已停诊，请先办理退号");
-            }
-
-            registration = registrationDao.findById(conn, regId);
-            String status = registration.getStatus();
-            if (!"已挂号".equals(status) && !"已就诊".equals(status)) {
-                throw new BusinessException("该挂号单状态为"
-                        + statusText(status) + "，不能收费");
-            }
-
-            if (chargeDao.findByRegId(conn, regId) != null) {
-                throw new BusinessException("该挂号单已收费");
-            }
-            if (registration.getRegFee() == null) {
-                throw new BusinessException("挂号费缺失，无法收费");
-            }
-
-            // 5. 金额取挂号单上的挂号费快照
-            Charge charge = new Charge();
-            charge.setRegId(regId);
-            charge.setAmount(registration.getRegFee());
-            charge.setPayMethod(method);
-            charge.setPayTime(LocalDateTime.now());
-            charge.setStatus("已收费");
-            charge.setOperatorId(operatorId);
-
-            int chargeId = chargeDao.insert(conn, charge);
-            if (chargeId <= 0) {
-                throw new SQLException("未取回新增收费单的编号");
-            }
-
-            // 6. 提交
-            conn.commit();
-            return chargeId;
-        } catch (SQLException e) {
-            if (conn != null) {
-                try {
-                    conn.rollback();
-                } catch (SQLException ignored) {
+                // 先定位号源与排班，再统一以 schedule 行锁串行化排班级并发
+                Registration initial = registrationDao.findById(conn, regId);
+                if (initial == null) {
+                    throw new BusinessException("挂号单不存在");
                 }
+                Slot slot = slotDao.findById(conn, initial.getSlotId());
+                if (slot == null) {
+                    throw new BusinessException("号源或排班不存在");
+                }
+                Schedule schedule = scheduleDao.lockById(conn, slot.getScheduleId());
+                if (schedule == null) {
+                    throw new BusinessException("号源或排班不存在");
+                }
+                if ("停诊".equals(schedule.getStatus())) {
+                    throw new BusinessException("该排班已停诊，禁止收费，请前往「退号 → 停诊待处理」办理退号");
+                }
+
+                // 加 FOR UPDATE 锁定挂号单与收费单，强制在 MySQL REPEATABLE-READ 下读取最新已提交状态
+                Registration lockedReg = registrationDao.findByIdForUpdate(conn, regId);
+                if (lockedReg == null) {
+                    throw new BusinessException("挂号单不存在");
+                }
+                String status = lockedReg.getStatus();
+                if (!"已挂号".equals(status) && !"已就诊".equals(status)) {
+                    throw new BusinessException("该挂号单状态为“" + statusText(status) + "”，不能收费");
+                }
+
+                Charge existingCharge = chargeDao.findByRegIdForUpdate(conn, regId);
+                if (existingCharge != null) {
+                    throw new BusinessException("该挂号单已存在收费记录（状态：" + statusText(existingCharge.getStatus()) + "），不能重复收费");
+                }
+                if (lockedReg.getRegFee() == null) {
+                    throw new BusinessException("挂号费缺失，无法收费");
+                }
+
+                Charge charge = new Charge();
+                charge.setRegId(regId);
+                charge.setAmount(lockedReg.getRegFee());
+                charge.setPayMethod(method);
+                charge.setPayTime(LocalDateTime.now());
+                charge.setStatus("已收费");
+                charge.setOperatorId(operatorId);
+
+                int chargeId = chargeDao.insert(conn, charge);
+                if (chargeId <= 0) {
+                    throw new SQLException("未取回新增收费单的编号");
+                }
+                return chargeId;
+            });
+        } catch (BusinessException e) {
+            throw e;
+        } catch (SQLException e) {
+            if (DBUtil.isUniqueViolation(e)) {
+                throw new BusinessException("该挂号单已收费，请勿重复提交", e);
             }
-            if (isUniqueViolation(e)) {
-                throw new BusinessException("该挂号单已收费", e);
-            }
-            throw new BusinessException("收费失败：" + e.getMessage(), e);
-        } finally {
-            DBUtil.close(conn);
+            throw new BusinessException(DBUtil.friendlySqlMessage("收费", e), e);
         }
     }
 
-    /**
-     * 校验支付方式只能是表结构规定的四种。
-     */
     private String requirePayMethod(String payMethod) {
         String value = payMethod == null ? "" : payMethod.trim();
         if (value.isEmpty()) {
@@ -139,17 +122,7 @@ public class ChargeService {
         return value;
     }
 
-    /**
-     * 状态为空时用“未知”兜底，保证提示可读。
-     */
     private String statusText(String status) {
         return status == null || status.trim().isEmpty() ? "未知" : status;
-    }
-
-    /**
-     * 判断是否为唯一约束冲突。
-     */
-    private static boolean isUniqueViolation(SQLException e) {
-        return "23505".equals(e.getSQLState());
     }
 }

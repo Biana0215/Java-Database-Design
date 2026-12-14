@@ -1,6 +1,8 @@
 package hospital.service;
 
+import hospital.dao.DoctorDao;
 import hospital.dao.SysUserDao;
+import hospital.entity.PageResult;
 import hospital.entity.SysUser;
 import hospital.util.DBUtil;
 
@@ -12,15 +14,13 @@ import java.sql.SQLException;
 import java.util.List;
 
 /**
- * 系统用户业务类：负责登录校验、用户维护与 SHA-256 密码摘要，登录失败提示不泄露账号是否存在。
+ * 系统用户业务类：登录、自助注册、改密、分页用户管理、管理员权限校验与内置 admin 保护。
  */
 public class SysUserService {
 
     private final SysUserDao userDao = new SysUserDao();
+    private final DoctorDao doctorDao = new DoctorDao();
 
-    /**
-     * 登录：校验账号状态与 SHA-256 密码摘要，成功后返回去掉密码摘要的用户对象。
-     */
     public SysUser login(String username, String rawPassword) {
         String name = username == null ? "" : username.trim();
         if (name.isEmpty() || rawPassword == null || rawPassword.isEmpty()) {
@@ -28,28 +28,21 @@ public class SysUserService {
         }
 
         try (Connection conn = DBUtil.getConnection()) {
-            // 1. 用户不存在与密码错误使用同一提示，避免泄露账号信息
             SysUser user = userDao.findByUsername(conn, name);
-            if (user == null) {
-                throw new BusinessException("用户名或密码错误");
-            }
-
-            if (!sha256(rawPassword).equalsIgnoreCase(user.getPwdHash())) {
+            if (user == null || !sha256(rawPassword).equalsIgnoreCase(user.getPwdHash())) {
                 throw new BusinessException("用户名或密码错误");
             }
             if (!"启用".equals(user.getStatus())) {
                 throw new BusinessException("该账号尚未启用或已停用，请联系管理员");
             }
-
-            // 不把密码摘要带出业务层
             user.setPwdHash(null);
             return user;
         } catch (SQLException e) {
-            throw new BusinessException("登录失败：" + e.getMessage(), e);
+            throw new BusinessException(DBUtil.friendlySqlMessage("登录", e), e);
         }
     }
 
-    /** 自助注册不接收角色、医生编号或启用状态，由管理员核实后启用。 */
+    /** 自助注册仅生成停用状态的挂号员账号，经管理员核实启用后才能登录。 */
     public void register(String username, String password, String confirmation) {
         String name = requireUsername(username);
         requireNewPassword(password, confirmation);
@@ -57,10 +50,9 @@ public class SysUserService {
         applicant.setUsername(name);
         applicant.setRole("挂号员");
         applicant.setStatus("停用");
-        create(applicant, password);
+        createInternal(applicant, password, null, true);
     }
 
-    /** 单条条件更新，防止覆盖管理员在此期间重置的密码。 */
     public void changePassword(int userId, String current, String password, String confirmation) {
         if (userId <= 0 || current == null || current.isEmpty()) {
             throw new BusinessException("请输入当前密码");
@@ -74,14 +66,221 @@ public class SysUserService {
                 throw new BusinessException("当前密码不正确或账号已停用");
             }
         } catch (SQLException e) {
-            throw new BusinessException("密码修改失败，请稍后重试", e);
+            throw new BusinessException(DBUtil.friendlySqlMessage("修改密码", e), e);
+        }
+    }
+
+    public List<SysUser> listAll() {
+        try (Connection conn = DBUtil.getConnection()) {
+            List<SysUser> users = userDao.findAll(conn);
+            for (SysUser user : users) {
+                user.setPwdHash(null);
+            }
+            return users;
+        } catch (SQLException e) {
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询用户", e), e);
+        }
+    }
+
+    public PageResult<SysUser> searchPage(String keyword, String role, String status, int page, int pageSize) {
+        String r = role == null || role.isBlank() ? null : requireRole(role);
+        String s = status == null || status.isBlank() ? null : requireStatus(status);
+        try (Connection conn = DBUtil.getConnection()) {
+            PageResult<SysUser> res = userDao.searchPage(conn, keyword, r, s, page, pageSize);
+            for (SysUser user : res.items()) {
+                user.setPwdHash(null);
+            }
+            return res;
+        } catch (SQLException e) {
+            throw new BusinessException(DBUtil.friendlySqlMessage("分页查询用户", e), e);
+        }
+    }
+
+    public int create(SysUser user, String rawPassword) {
+        return createInternal(user, rawPassword, null, false);
+    }
+
+    public int create(SysUser user, String rawPassword, int operatorId) {
+        return createInternal(user, rawPassword, operatorId, false);
+    }
+
+    private int createInternal(SysUser user, String rawPassword, Integer operatorId, boolean selfRegister) {
+        if (user == null) {
+            throw new BusinessException("用户信息不能为空");
+        }
+        String username = requireUsername(user.getUsername());
+        if ("admin".equalsIgnoreCase(username)) {
+            throw new BusinessException("admin 为系统保留账号，不能重复注册或占用");
+        }
+        requireStrongEnoughPassword(rawPassword);
+        String role = selfRegister ? "挂号员" : requireRole(user.getRole());
+        String status = selfRegister ? "停用"
+                : (user.getStatus() == null || user.getStatus().trim().isEmpty()
+                ? "启用" : requireStatus(user.getStatus()));
+        Integer doctorId = "医生".equals(role) ? user.getDoctorId() : null;
+        if ("医生".equals(role) && (doctorId == null || doctorId <= 0)) {
+            throw new BusinessException("医生角色必须关联一位具体医生");
+        }
+
+        user.setUsername(username);
+        user.setRole(role);
+        user.setStatus(status);
+        user.setDoctorId(doctorId);
+        user.setPwdHash(sha256(rawPassword));
+
+        try {
+            int userId = DBUtil.inTransaction(conn -> {
+                if (operatorId != null) {
+                    AuthGuard.requireAdmin(conn, operatorId);
+                }
+                if (doctorId != null && doctorDao.findById(conn, doctorId) == null) {
+                    throw new BusinessException("关联的医生不存在");
+                }
+                int id = userDao.insert(conn, user);
+                if (id <= 0) {
+                    throw new SQLException("未取回新增用户的编号");
+                }
+                return id;
+            });
+            user.setUserId(userId);
+            user.setPwdHash(null);
+            return userId;
+        } catch (BusinessException e) {
+            throw e;
+        } catch (SQLException e) {
+            if (DBUtil.isUniqueViolation(e)) {
+                throw new BusinessException("该用户名已存在", e);
+            }
+            throw new BusinessException(DBUtil.friendlySqlMessage("新增用户", e), e);
+        }
+    }
+
+    public void rename(int userId, String username) {
+        renameInternal(userId, username, null);
+    }
+
+    public void rename(int userId, String username, int operatorId) {
+        renameInternal(userId, username, operatorId);
+    }
+
+    private void renameInternal(int userId, String username, Integer operatorId) {
+        if (userId <= 0) {
+            throw new BusinessException("用户编号非法：" + userId);
+        }
+        String updated = requireUsername(username);
+        try {
+            DBUtil.inTransactionVoid(conn -> {
+                if (operatorId != null) {
+                    AuthGuard.requireAdmin(conn, operatorId);
+                }
+                SysUser target = userDao.findById(conn, userId);
+                if (target == null) {
+                    throw new BusinessException("用户不存在");
+                }
+                if ("admin".equalsIgnoreCase(updated) || "admin".equalsIgnoreCase(target.getUsername())) {
+                    throw new BusinessException("admin 是内置管理专用账号，不能更改或占用该名称");
+                }
+                if (!userDao.updateUsername(conn, userId, updated)) {
+                    throw new BusinessException("用户不存在");
+                }
+            });
+        } catch (BusinessException e) {
+            throw e;
+        } catch (SQLException e) {
+            if (DBUtil.isUniqueViolation(e)) {
+                throw new BusinessException("该用户名已存在", e);
+            }
+            throw new BusinessException(DBUtil.friendlySqlMessage("修改用户名", e), e);
+        }
+    }
+
+    public void changeStatus(int userId, String status) {
+        changeStatusInternal(userId, status, null);
+    }
+
+    public void changeStatus(int userId, String status, int operatorId) {
+        changeStatusInternal(userId, status, operatorId);
+    }
+
+    private void changeStatusInternal(int userId, String status, Integer operatorId) {
+        if (userId <= 0) {
+            throw new BusinessException("用户编号非法：" + userId);
+        }
+        String value = requireStatus(status);
+        try {
+            DBUtil.inTransactionVoid(conn -> {
+                if (operatorId != null) {
+                    AuthGuard.requireAdmin(conn, operatorId);
+                }
+                SysUser target = userDao.findById(conn, userId);
+                if (target == null) {
+                    throw new BusinessException("用户不存在");
+                }
+                if ("停用".equals(value)) {
+                    if ("admin".equalsIgnoreCase(target.getUsername())) {
+                        throw new BusinessException("内置 admin 管理员账号不可停用");
+                    }
+                    if (operatorId != null && operatorId == userId) {
+                        throw new BusinessException("不能停用当前正在登录的本人账号");
+                    }
+                    if ("管理员".equals(target.getRole()) && "启用".equals(target.getStatus())
+                            && userDao.countEnabledAdmins(conn) <= 1) {
+                        throw new BusinessException("系统至少需保留一个启用状态的管理员账号");
+                    }
+                }
+                if (!userDao.updateStatus(conn, userId, value)) {
+                    throw new BusinessException("用户状态修改失败，请刷新后重试");
+                }
+            });
+        } catch (BusinessException e) {
+            throw e;
+        } catch (SQLException e) {
+            throw new BusinessException(DBUtil.friendlySqlMessage("修改用户状态", e), e);
+        }
+    }
+
+    public void resetPassword(int userId, String rawPassword) {
+        resetPasswordInternal(userId, rawPassword, null);
+    }
+
+    public void resetPassword(int userId, String rawPassword, int operatorId) {
+        resetPasswordInternal(userId, rawPassword, operatorId);
+    }
+
+    private void resetPasswordInternal(int userId, String rawPassword, Integer operatorId) {
+        if (userId <= 0) {
+            throw new BusinessException("用户编号非法：" + userId);
+        }
+        requireStrongEnoughPassword(rawPassword);
+        String hash = sha256(rawPassword);
+
+        try {
+            DBUtil.inTransactionVoid(conn -> {
+                if (operatorId != null) {
+                    AuthGuard.requireAdmin(conn, operatorId);
+                }
+                if (userDao.findById(conn, userId) == null) {
+                    throw new BusinessException("用户不存在");
+                }
+                if (!userDao.updatePassword(conn, userId, hash)) {
+                    throw new BusinessException("密码重置失败，请刷新后重试");
+                }
+            });
+        } catch (BusinessException e) {
+            throw e;
+        } catch (SQLException e) {
+            throw new BusinessException(DBUtil.friendlySqlMessage("重置密码", e), e);
+        }
+    }
+
+    private static void requireStrongEnoughPassword(String password) {
+        if (password == null || password.isBlank() || password.length() < 6) {
+            throw new BusinessException("密码至少 6 位，且不能全为空白");
         }
     }
 
     private static void requireNewPassword(String password, String confirmation) {
-        if (password == null || password.isBlank() || password.length() < 6) {
-            throw new BusinessException("密码至少 6 位，不能全为空白");
-        }
+        requireStrongEnoughPassword(password);
         if (!password.equals(confirmation)) {
             throw new BusinessException("两次输入的密码不一致");
         }
@@ -95,168 +294,6 @@ public class SysUserService {
         return name;
     }
 
-    /**
-     * 查询全部用户，返回前清空密码摘要。
-     */
-    public List<SysUser> listAll() {
-        try (Connection conn = DBUtil.getConnection()) {
-            List<SysUser> users = userDao.findAll(conn);
-            for (SysUser user : users) {
-                user.setPwdHash(null);
-            }
-            return users;
-        } catch (SQLException e) {
-            throw new BusinessException("查询用户失败：" + e.getMessage(), e);
-        }
-    }
-
-    /**
-     * 新增用户，返回用户编号；用户名重复时给出业务提示。
-     */
-    public int create(SysUser user, String rawPassword) {
-        if (user == null) {
-            throw new BusinessException("用户信息不能为空");
-        }
-        String username = requireUsername(user.getUsername());
-        if ("admin".equalsIgnoreCase(username)) {
-            throw new BusinessException("该用户名为系统保留账号");
-        }
-        if (rawPassword == null || rawPassword.isEmpty()) {
-            throw new BusinessException("初始密码不能为空");
-        }
-        String role = requireRole(user.getRole());
-        String status = user.getStatus() == null || user.getStatus().trim().isEmpty()
-                ? "启用" : requireStatus(user.getStatus());
-
-        user.setUsername(username);
-        user.setRole(role);
-        user.setStatus(status);
-        user.setPwdHash(sha256(rawPassword));
-
-        Connection conn = null;
-        try {
-            conn = DBUtil.getConnection();
-            conn.setAutoCommit(false);
-
-            int userId = userDao.insert(conn, user);
-            if (userId <= 0) {
-                throw new SQLException("未取回新增用户的编号");
-            }
-
-            conn.commit();
-            user.setUserId(userId);
-            user.setPwdHash(null);
-            return userId;
-        } catch (SQLException e) {
-            if (conn != null) {
-                try {
-                    conn.rollback();
-                } catch (SQLException ignored) {
-                }
-            }
-            if (isUniqueViolation(e)) {
-                throw new BusinessException("该用户名已存在", e);
-            }
-            throw new BusinessException("新增用户失败：" + e.getMessage(), e);
-        } finally {
-            DBUtil.close(conn);
-        }
-    }
-
-    public void rename(int userId, String username) {
-        String updated = requireUsername(username);
-        try (Connection conn = DBUtil.getConnection()) {
-            SysUser target = userDao.findById(conn, userId);
-            if ("admin".equalsIgnoreCase(updated) || (target != null && "admin".equals(target.getUsername()))) {
-                throw new BusinessException("admin 是数据库配置专用账号，不能更改或占用该名称");
-            }
-            if (!userDao.updateUsername(conn, userId, updated)) {
-                throw new BusinessException("用户不存在");
-            }
-        } catch (SQLException e) {
-            if (isUniqueViolation(e)) {
-                throw new BusinessException("该用户名已存在", e);
-            }
-            throw new BusinessException("修改用户名失败：" + e.getMessage(), e);
-        }
-    }
-
-    /**
-     * 启用或停用账号，status 只允许“启用/停用”。
-     */
-    public void changeStatus(int userId, String status) {
-        if (userId <= 0) {
-            throw new BusinessException("用户编号非法：" + userId);
-        }
-        String value = requireStatus(status);
-
-        Connection conn = null;
-        try {
-            conn = DBUtil.getConnection();
-            conn.setAutoCommit(false);
-
-            if (userDao.findById(conn, userId) == null) {
-                throw new BusinessException("用户不存在");
-            }
-            if (!userDao.updateStatus(conn, userId, value)) {
-                throw new BusinessException("用户状态修改失败，请刷新后重试");
-            }
-
-            conn.commit();
-        } catch (SQLException e) {
-            if (conn != null) {
-                try {
-                    conn.rollback();
-                } catch (SQLException ignored) {
-                }
-            }
-            throw new BusinessException("修改用户状态失败：" + e.getMessage(), e);
-        } finally {
-            DBUtil.close(conn);
-        }
-    }
-
-    /**
-     * 重置密码，新密码以 SHA-256 摘要保存。
-     */
-    public void resetPassword(int userId, String rawPassword) {
-        if (userId <= 0) {
-            throw new BusinessException("用户编号非法：" + userId);
-        }
-        if (rawPassword == null || rawPassword.isEmpty()) {
-            throw new BusinessException("新密码不能为空");
-        }
-        String hash = sha256(rawPassword);
-
-        Connection conn = null;
-        try {
-            conn = DBUtil.getConnection();
-            conn.setAutoCommit(false);
-
-            if (userDao.findById(conn, userId) == null) {
-                throw new BusinessException("用户不存在");
-            }
-            if (!userDao.updatePassword(conn, userId, hash)) {
-                throw new BusinessException("密码重置失败，请刷新后重试");
-            }
-
-            conn.commit();
-        } catch (SQLException e) {
-            if (conn != null) {
-                try {
-                    conn.rollback();
-                } catch (SQLException ignored) {
-                }
-            }
-            throw new BusinessException("重置密码失败：" + e.getMessage(), e);
-        } finally {
-            DBUtil.close(conn);
-        }
-    }
-
-    /**
-     * 计算 SHA-256 摘要，输出小写十六进制 64 位字符串。
-     */
     private static String sha256(String raw) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
@@ -268,13 +305,10 @@ public class SysUserService {
             }
             return sb.toString();
         } catch (NoSuchAlgorithmException e) {
-            throw new BusinessException("密码加密失败：" + e.getMessage(), e);
+            throw new BusinessException("密码摘要计算失败", e);
         }
     }
 
-    /**
-     * 校验文本必填并去除首尾空白。
-     */
     private String requireText(String value, String message) {
         String trimmed = value == null ? "" : value.trim();
         if (trimmed.isEmpty()) {
@@ -283,9 +317,6 @@ public class SysUserService {
         return trimmed;
     }
 
-    /**
-     * 校验用户角色枚举值。
-     */
     private String requireRole(String role) {
         String value = role == null ? "" : role.trim();
         if (value.isEmpty()) {
@@ -297,9 +328,6 @@ public class SysUserService {
         return value;
     }
 
-    /**
-     * 校验用户状态枚举值。
-     */
     private String requireStatus(String status) {
         String value = status == null ? "" : status.trim();
         if (value.isEmpty()) {
@@ -309,12 +337,5 @@ public class SysUserService {
             throw new BusinessException("状态值非法：" + value);
         }
         return value;
-    }
-
-    /**
-     * 判断是否为唯一约束冲突。
-     */
-    private static boolean isUniqueViolation(SQLException e) {
-        return "23505".equals(e.getSQLState());
     }
 }

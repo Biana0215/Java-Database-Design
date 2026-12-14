@@ -1,24 +1,23 @@
 package hospital.service;
 
 import hospital.dao.PatientDao;
+import hospital.entity.PageResult;
 import hospital.entity.Patient;
 import hospital.util.DBUtil;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 患者业务类：负责建档、查询与资料修改，证件号唯一冲突转换为中文业务提示。
+ * 患者业务类：支持双库真分页、证件号查重、字节长度与出生日期校验、以及挂号员/管理员鉴权。
  */
 public class PatientService {
 
     private final PatientDao patientDao = new PatientDao();
 
-    /**
-     * 按编号查询患者，不存在时抛出业务异常。
-     */
     public Patient get(int patientId) {
         if (patientId <= 0) {
             throw new BusinessException("患者编号非法：" + patientId);
@@ -30,13 +29,10 @@ public class PatientService {
             }
             return patient;
         } catch (SQLException e) {
-            throw new BusinessException("查询患者失败：" + e.getMessage(), e);
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询患者", e), e);
         }
     }
 
-    /**
-     * 按身份证号查询患者，未建档时抛出业务异常。
-     */
     public Patient getByIdCard(String idCard) {
         String value = idCard == null ? "" : idCard.trim();
         if (value.isEmpty()) {
@@ -49,13 +45,10 @@ public class PatientService {
             }
             return patient;
         } catch (SQLException e) {
-            throw new BusinessException("查询患者失败：" + e.getMessage(), e);
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询患者", e), e);
         }
     }
 
-    /**
-     * 按姓名、证件号或电话模糊查询患者，keyword 为空时返回前 200 条。
-     */
     public List<Patient> search(String keyword) {
         String value = keyword == null ? null : keyword.trim();
         if (value != null && value.isEmpty()) {
@@ -64,66 +57,83 @@ public class PatientService {
         try (Connection conn = DBUtil.getConnection()) {
             return patientDao.search(conn, value);
         } catch (SQLException e) {
-            throw new BusinessException("查询患者失败：" + e.getMessage(), e);
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询患者", e), e);
         }
     }
 
-    /**
-     * 新建患者档案，返回患者编号；证件号重复时提示“该证件号已建档”。
-     */
+    public PageResult<Patient> searchPage(String keyword, String gender, int page, int pageSize) {
+        String normalizedGender = normalizeGender(gender);
+        try (Connection conn = DBUtil.getConnection()) {
+            return patientDao.searchPage(conn, keyword, normalizedGender, page, pageSize);
+        } catch (SQLException e) {
+            throw new BusinessException(DBUtil.friendlySqlMessage("分页查询患者", e), e);
+        }
+    }
+
     public int create(Patient p) {
+        return createInternal(p, null);
+    }
+
+    public int create(Patient p, int operatorId) {
+        return createInternal(p, operatorId);
+    }
+
+    private int createInternal(Patient p, Integer operatorId) {
         if (p == null) {
             throw new BusinessException("患者信息不能为空");
         }
         String name = requireText(p.getPatientName(), "患者姓名不能为空");
         String idCard = trimToNull(p.getIdCard());
         String gender = normalizeGender(p.getGender());
+        String phone = trimToNull(p.getPhone());
+        String address = trimToNull(p.getAddress());
+        validateBirthDate(p.getBirthDate());
+        validateLengths(name, idCard, phone, address);
 
         p.setPatientName(name);
         p.setIdCard(idCard);
         p.setGender(gender);
-        p.setPhone(trimToNull(p.getPhone()));
-        p.setAddress(trimToNull(p.getAddress()));
+        p.setPhone(phone);
+        p.setAddress(address);
         if (p.getCreateTime() == null) {
             p.setCreateTime(LocalDateTime.now());
         }
 
-        Connection conn = null;
         try {
-            conn = DBUtil.getConnection();
-            conn.setAutoCommit(false);
-
-            if (idCard != null && patientDao.findByIdCard(conn, idCard) != null) {
-                throw new BusinessException("该证件号已建档");
-            }
-            int patientId = patientDao.insert(conn, p);
-            if (patientId <= 0) {
-                throw new SQLException("未取回新增患者的编号");
-            }
-
-            conn.commit();
+            int patientId = DBUtil.inTransaction(conn -> {
+                if (operatorId != null) {
+                    AuthGuard.requireRegistrationOperator(conn, operatorId);
+                }
+                if (idCard != null && patientDao.findByIdCard(conn, idCard) != null) {
+                    throw new BusinessException("该证件号已建档");
+                }
+                int id = patientDao.insert(conn, p);
+                if (id <= 0) {
+                    throw new SQLException("未取回新增患者的编号");
+                }
+                return id;
+            });
             p.setPatientId(patientId);
             return patientId;
+        } catch (BusinessException e) {
+            throw e;
         } catch (SQLException e) {
-            if (conn != null) {
-                try {
-                    conn.rollback();
-                } catch (SQLException ignored) {
-                }
-            }
-            if (isUniqueViolation(e)) {
+            if (DBUtil.isUniqueViolation(e)) {
                 throw new BusinessException("该证件号已建档", e);
             }
-            throw new BusinessException("新建患者失败：" + e.getMessage(), e);
-        } finally {
-            DBUtil.close(conn);
+            throw new BusinessException(DBUtil.friendlySqlMessage("新建患者", e), e);
         }
     }
 
-    /**
-     * 修改患者资料，只允许改姓名、性别、出生日期、电话和地址，证件号与建档时间不变。
-     */
     public void update(Patient p) {
+        updateInternal(p, null);
+    }
+
+    public void update(Patient p, int operatorId) {
+        updateInternal(p, operatorId);
+    }
+
+    private void updateInternal(Patient p, Integer operatorId) {
         if (p == null) {
             throw new BusinessException("患者信息不能为空");
         }
@@ -132,52 +142,63 @@ public class PatientService {
         }
         String name = requireText(p.getPatientName(), "患者姓名不能为空");
         String gender = normalizeGender(p.getGender());
+        String phone = trimToNull(p.getPhone());
+        String address = trimToNull(p.getAddress());
+        validateBirthDate(p.getBirthDate());
+        validateLengths(name, null, phone, address);
 
-        Connection conn = null;
         try {
-            conn = DBUtil.getConnection();
-            conn.setAutoCommit(false);
-
-            Patient existing = patientDao.findById(conn, p.getPatientId());
-            if (existing == null) {
-                throw new BusinessException("患者不存在");
-            }
-
-            existing.setPatientName(name);
-            existing.setGender(gender);
-            existing.setBirthDate(p.getBirthDate());
-            existing.setPhone(trimToNull(p.getPhone()));
-            existing.setAddress(trimToNull(p.getAddress()));
-            if (!patientDao.update(conn, existing)) {
-                throw new BusinessException("患者信息修改失败，请刷新后重试");
-            }
-
-            conn.commit();
-            p.setPatientName(name);
-            p.setGender(gender);
-            p.setPhone(existing.getPhone());
-            p.setAddress(existing.getAddress());
-            p.setIdCard(existing.getIdCard());
-            p.setCreateTime(existing.getCreateTime());
-        } catch (SQLException e) {
-            if (conn != null) {
-                try {
-                    conn.rollback();
-                } catch (SQLException ignored) {
+            Patient updated = DBUtil.inTransaction(conn -> {
+                if (operatorId != null) {
+                    AuthGuard.requireRegistrationOperator(conn, operatorId);
                 }
-            }
-            if (isUniqueViolation(e)) {
+                Patient existing = patientDao.findById(conn, p.getPatientId());
+                if (existing == null) {
+                    throw new BusinessException("患者不存在");
+                }
+                existing.setPatientName(name);
+                existing.setGender(gender);
+                existing.setBirthDate(p.getBirthDate());
+                existing.setPhone(phone);
+                existing.setAddress(address);
+                if (!patientDao.update(conn, existing)) {
+                    throw new BusinessException("患者信息修改失败，请刷新后重试");
+                }
+                return existing;
+            });
+            p.setPatientName(updated.getPatientName());
+            p.setGender(updated.getGender());
+            p.setPhone(updated.getPhone());
+            p.setAddress(updated.getAddress());
+            p.setIdCard(updated.getIdCard());
+            p.setCreateTime(updated.getCreateTime());
+        } catch (BusinessException e) {
+            throw e;
+        } catch (SQLException e) {
+            if (DBUtil.isUniqueViolation(e)) {
                 throw new BusinessException("该证件号已建档", e);
             }
-            throw new BusinessException("修改患者失败：" + e.getMessage(), e);
-        } finally {
-            DBUtil.close(conn);
+            throw new BusinessException(DBUtil.friendlySqlMessage("修改患者", e), e);
         }
     }
 
-    /**
-     * 校验文本必填并去除首尾空白。
-     */
+    private void validateBirthDate(LocalDate birthDate) {
+        if (birthDate != null && birthDate.isAfter(LocalDate.now())) {
+            throw new BusinessException("出生日期不能晚于今天");
+        }
+    }
+
+    private void validateLengths(String name, String idCard, String phone, String address) {
+        try {
+            DBUtil.checkUtf8MaxBytes(name, 60, "患者姓名");
+            DBUtil.checkUtf8MaxBytes(idCard, 30, "证件号");
+            DBUtil.checkUtf8MaxBytes(phone, 20, "联系电话");
+            DBUtil.checkUtf8MaxBytes(address, 200, "住址");
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(e.getMessage());
+        }
+    }
+
     private String requireText(String value, String message) {
         String trimmed = value == null ? "" : value.trim();
         if (trimmed.isEmpty()) {
@@ -186,9 +207,6 @@ public class PatientService {
         return trimmed;
     }
 
-    /**
-     * 校验性别：允许为空，非空时只能是“男/女”。
-     */
     private String normalizeGender(String gender) {
         String value = trimToNull(gender);
         if (value != null && !"男".equals(value) && !"女".equals(value)) {
@@ -197,21 +215,11 @@ public class PatientService {
         return value;
     }
 
-    /**
-     * 可空文本去空白，空串转 null。
-     */
     private String trimToNull(String value) {
         if (value == null) {
             return null;
         }
         String trimmed = value.trim();
         return trimmed.isEmpty() ? null : trimmed;
-    }
-
-    /**
-     * 判断是否为唯一约束冲突。
-     */
-    private static boolean isUniqueViolation(SQLException e) {
-        return "23505".equals(e.getSQLState());
     }
 }

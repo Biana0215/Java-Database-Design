@@ -12,21 +12,15 @@ import java.sql.Types;
 import java.time.LocalDateTime;
 
 /**
- * 收费单数据访问类。
- * 本类不管理连接与事务，由 Service 传入 Connection。
+ * 收费单数据访问类（双库兼容：openGauss + MySQL 8.4）。
  */
 public class ChargeDao {
 
-    /**
-     * 新增收费单，使用 RETURNING charge_id 取回数据库生成的主键。
-     * pay_time 传入 null 时用数据库 CURRENT_TIMESTAMP 兜底，避免覆盖列默认值。
-     */
     public int insert(Connection conn, Charge charge) throws SQLException {
         String sql = "insert into charge (reg_id, amount, pay_method, pay_time, "
                 + "refund_time, status, operator_id) "
-                + "values (?, ?, ?, coalesce(?, current_timestamp), ?, ?, ?) "
-                + "returning charge_id";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                + "values (?, ?, ?, coalesce(?, current_timestamp), ?, ?, ?)";
+        return DBUtil.executeInsertReturningId(conn, sql, "charge_id", ps -> {
             ps.setInt(1, charge.getRegId());
             ps.setBigDecimal(2, charge.getAmount());
             ps.setString(3, charge.getPayMethod());
@@ -38,15 +32,9 @@ public class ChargeDao {
             } else {
                 ps.setInt(7, charge.getOperatorId());
             }
-            try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? rs.getInt(1) : 0;
-            }
-        }
+        });
     }
 
-    /**
-     * 按挂号单号查询收费单，不存在时返回 null。
-     */
     public Charge findByRegId(Connection conn, int regId) throws SQLException {
         String sql = "select charge_id, reg_id, amount, pay_method, pay_time, "
                 + "refund_time, status, operator_id from charge where reg_id=?";
@@ -59,9 +47,21 @@ public class ChargeDao {
     }
 
     /**
-     * 条件退费：仅当 status='已收费' 时更新为 '已退费' 并记录退费时间；
-     * 返回是否至少更新一行。
+     * 锁定当前收费单读取最新已提交状态：
+     * 在 MySQL REPEATABLE-READ 隔离级别下避免读取事务开始前的旧 MVCC 快照，
+     * 彻底杜绝“退号与收费并发导致已退号仍显示已收费”的不一致问题。
      */
+    public Charge findByRegIdForUpdate(Connection conn, int regId) throws SQLException {
+        String sql = "select charge_id, reg_id, amount, pay_method, pay_time, "
+                + "refund_time, status, operator_id from charge where reg_id=? for update";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, regId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? mapRow(rs) : null;
+            }
+        }
+    }
+
     public boolean markRefunded(Connection conn, int chargeId, LocalDateTime refundTime)
             throws SQLException {
         String sql = "update charge set status='已退费', refund_time=? "
@@ -73,9 +73,6 @@ public class ChargeDao {
         }
     }
 
-    /**
-     * 将当前结果行映射为 Charge 实体，金额与时间字段分别使用专用读取方法。
-     */
     private Charge mapRow(ResultSet rs) throws SQLException {
         Charge charge = new Charge();
         charge.setChargeId(rs.getInt("charge_id"));
@@ -92,9 +89,6 @@ public class ChargeDao {
         return charge;
     }
 
-    /**
-     * 设置可空的 TIMESTAMP 参数，null 时写入 SQL NULL。
-     */
     private void setNullableTimestamp(PreparedStatement ps, int index, LocalDateTime value)
             throws SQLException {
         if (value == null) {

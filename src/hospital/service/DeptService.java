@@ -2,6 +2,7 @@ package hospital.service;
 
 import hospital.dao.DeptDao;
 import hospital.entity.Dept;
+import hospital.entity.PageResult;
 import hospital.util.DBUtil;
 
 import java.sql.Connection;
@@ -9,37 +10,37 @@ import java.sql.SQLException;
 import java.util.List;
 
 /**
- * 科室业务类：负责科室查询、新增、修改与启停用，写操作均在同一事务内完成。
+ * 科室业务类：双库事务、唯一约束友好提示、UTF-8 字节长度校验与管理员权限校验。
  */
 public class DeptService {
 
     private final DeptDao deptDao = new DeptDao();
 
-    /**
-     * 查询全部科室。
-     */
     public List<Dept> listAll() {
         try (Connection conn = DBUtil.getConnection()) {
             return deptDao.findAll(conn);
         } catch (SQLException e) {
-            throw new BusinessException("查询科室失败：" + e.getMessage(), e);
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询科室", e), e);
         }
     }
 
-    /**
-     * 查询启用的科室。
-     */
+    public PageResult<Dept> searchPage(String keyword, String status, int page, int pageSize) {
+        String st = status == null || status.isBlank() ? null : requireStatus(status);
+        try (Connection conn = DBUtil.getConnection()) {
+            return deptDao.searchPage(conn, keyword, st, page, pageSize);
+        } catch (SQLException e) {
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询科室", e), e);
+        }
+    }
+
     public List<Dept> listEnabled() {
         try (Connection conn = DBUtil.getConnection()) {
             return deptDao.findEnabled(conn);
         } catch (SQLException e) {
-            throw new BusinessException("查询科室失败：" + e.getMessage(), e);
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询启用科室", e), e);
         }
     }
 
-    /**
-     * 按编号查询科室，不存在时抛出业务异常。
-     */
     public Dept get(int deptId) {
         if (deptId <= 0) {
             throw new BusinessException("科室编号非法：" + deptId);
@@ -51,61 +52,69 @@ public class DeptService {
             }
             return dept;
         } catch (SQLException e) {
-            throw new BusinessException("查询科室失败：" + e.getMessage(), e);
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询科室", e), e);
         }
     }
 
-    /**
-     * 新增科室，返回新科室编号；名称重复时给出业务提示。
-     */
     public int create(Dept dept) {
+        return createInternal(dept, null);
+    }
+
+    public int create(Dept dept, int operatorId) {
+        return createInternal(dept, operatorId);
+    }
+
+    private int createInternal(Dept dept, Integer operatorId) {
         if (dept == null) {
             throw new BusinessException("科室信息不能为空");
         }
         String name = requireName(dept.getDeptName());
+        String phone = trimToNull(dept.getDeptPhone());
+        String location = trimToNull(dept.getLocation());
+        validateLengths(name, phone, location);
         String status = dept.getStatus() == null || dept.getStatus().trim().isEmpty()
                 ? "启用" : requireStatus(dept.getStatus());
+
         dept.setDeptName(name);
-        dept.setDeptPhone(trimToNull(dept.getDeptPhone()));
-        dept.setLocation(trimToNull(dept.getLocation()));
+        dept.setDeptPhone(phone);
+        dept.setLocation(location);
         dept.setStatus(status);
 
-        Connection conn = null;
         try {
-            conn = DBUtil.getConnection();
-            conn.setAutoCommit(false);
-
-            if (deptDao.findByName(conn, name) != null) {
-                throw new BusinessException("该科室名称已存在");
-            }
-            int deptId = deptDao.insert(conn, dept);
-            if (deptId <= 0) {
-                throw new SQLException("未取回新增科室的编号");
-            }
-
-            conn.commit();
+            int deptId = DBUtil.inTransaction(conn -> {
+                if (operatorId != null) {
+                    AuthGuard.requireAdmin(conn, operatorId);
+                }
+                if (deptDao.findByName(conn, name) != null) {
+                    throw new BusinessException("该科室名称已存在");
+                }
+                int id = deptDao.insert(conn, dept);
+                if (id <= 0) {
+                    throw new SQLException("未取回新增科室的编号");
+                }
+                return id;
+            });
             dept.setDeptId(deptId);
             return deptId;
+        } catch (BusinessException e) {
+            throw e;
         } catch (SQLException e) {
-            if (conn != null) {
-                try {
-                    conn.rollback();
-                } catch (SQLException ignored) {
-                }
-            }
-            if (isUniqueViolation(e)) {
+            if (DBUtil.isUniqueViolation(e)) {
                 throw new BusinessException("该科室名称已存在", e);
             }
-            throw new BusinessException("新增科室失败：" + e.getMessage(), e);
-        } finally {
-            DBUtil.close(conn);
+            throw new BusinessException(DBUtil.friendlySqlMessage("新增科室", e), e);
         }
     }
 
-    /**
-     * 修改科室名称、电话和位置，科室状态仍由 changeStatus 单独维护。
-     */
     public void update(Dept dept) {
+        updateInternal(dept, null);
+    }
+
+    public void update(Dept dept, int operatorId) {
+        updateInternal(dept, operatorId);
+    }
+
+    private void updateInternal(Dept dept, Integer operatorId) {
         if (dept == null) {
             throw new BusinessException("科室信息不能为空");
         }
@@ -113,84 +122,84 @@ public class DeptService {
             throw new BusinessException("科室编号非法：" + dept.getDeptId());
         }
         String name = requireName(dept.getDeptName());
+        String phone = trimToNull(dept.getDeptPhone());
+        String location = trimToNull(dept.getLocation());
+        validateLengths(name, phone, location);
 
-        Connection conn = null;
         try {
-            conn = DBUtil.getConnection();
-            conn.setAutoCommit(false);
-
-            Dept existing = deptDao.findById(conn, dept.getDeptId());
-            if (existing == null) {
-                throw new BusinessException("科室不存在");
-            }
-            Dept sameName = deptDao.findByName(conn, name);
-            if (sameName != null && sameName.getDeptId() != dept.getDeptId()) {
-                throw new BusinessException("该科室名称已存在");
-            }
-
-            dept.setDeptName(name);
-            dept.setDeptPhone(trimToNull(dept.getDeptPhone()));
-            dept.setLocation(trimToNull(dept.getLocation()));
-            dept.setStatus(existing.getStatus());
-            if (!deptDao.update(conn, dept)) {
-                throw new BusinessException("科室信息修改失败，请刷新后重试");
-            }
-
-            conn.commit();
-        } catch (SQLException e) {
-            if (conn != null) {
-                try {
-                    conn.rollback();
-                } catch (SQLException ignored) {
+            DBUtil.inTransactionVoid(conn -> {
+                if (operatorId != null) {
+                    AuthGuard.requireAdmin(conn, operatorId);
                 }
-            }
-            if (isUniqueViolation(e)) {
+                Dept existing = deptDao.findById(conn, dept.getDeptId());
+                if (existing == null) {
+                    throw new BusinessException("科室不存在");
+                }
+                Dept sameName = deptDao.findByName(conn, name);
+                if (sameName != null && sameName.getDeptId() != dept.getDeptId()) {
+                    throw new BusinessException("该科室名称已存在");
+                }
+                dept.setDeptName(name);
+                dept.setDeptPhone(phone);
+                dept.setLocation(location);
+                dept.setStatus(existing.getStatus());
+                if (!deptDao.update(conn, dept)) {
+                    throw new BusinessException("科室信息修改失败，请刷新后重试");
+                }
+            });
+        } catch (BusinessException e) {
+            throw e;
+        } catch (SQLException e) {
+            if (DBUtil.isUniqueViolation(e)) {
                 throw new BusinessException("该科室名称已存在", e);
             }
-            throw new BusinessException("修改科室失败：" + e.getMessage(), e);
-        } finally {
-            DBUtil.close(conn);
+            throw new BusinessException(DBUtil.friendlySqlMessage("修改科室", e), e);
         }
     }
 
-    /**
-     * 启用或停用科室，status 只允许“启用/停用”。
-     */
     public void changeStatus(int deptId, String status) {
+        changeStatusInternal(deptId, status, null);
+    }
+
+    public void changeStatus(int deptId, String status, int operatorId) {
+        changeStatusInternal(deptId, status, operatorId);
+    }
+
+    private void changeStatusInternal(int deptId, String status, Integer operatorId) {
         if (deptId <= 0) {
             throw new BusinessException("科室编号非法：" + deptId);
         }
         String value = requireStatus(status);
 
-        Connection conn = null;
         try {
-            conn = DBUtil.getConnection();
-            conn.setAutoCommit(false);
-
-            if (deptDao.findById(conn, deptId) == null) {
-                throw new BusinessException("科室不存在");
-            }
-            if (!deptDao.updateStatus(conn, deptId, value)) {
-                throw new BusinessException("科室状态修改失败，请刷新后重试");
-            }
-
-            conn.commit();
-        } catch (SQLException e) {
-            if (conn != null) {
-                try {
-                    conn.rollback();
-                } catch (SQLException ignored) {
+            DBUtil.inTransactionVoid(conn -> {
+                if (operatorId != null) {
+                    AuthGuard.requireAdmin(conn, operatorId);
                 }
-            }
-            throw new BusinessException("修改科室状态失败：" + e.getMessage(), e);
-        } finally {
-            DBUtil.close(conn);
+                if (deptDao.findById(conn, deptId) == null) {
+                    throw new BusinessException("科室不存在");
+                }
+                if (!deptDao.updateStatus(conn, deptId, value)) {
+                    throw new BusinessException("科室状态修改失败，请刷新后重试");
+                }
+            });
+        } catch (BusinessException e) {
+            throw e;
+        } catch (SQLException e) {
+            throw new BusinessException(DBUtil.friendlySqlMessage("修改科室状态", e), e);
         }
     }
 
-    /**
-     * 校验科室名称必填并去除首尾空白。
-     */
+    private void validateLengths(String name, String phone, String location) {
+        try {
+            DBUtil.checkUtf8MaxBytes(name, 60, "科室名称");
+            DBUtil.checkUtf8MaxBytes(phone, 20, "科室电话");
+            DBUtil.checkUtf8MaxBytes(location, 100, "科室位置");
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(e.getMessage());
+        }
+    }
+
     private String requireName(String name) {
         String value = name == null ? "" : name.trim();
         if (value.isEmpty()) {
@@ -199,9 +208,6 @@ public class DeptService {
         return value;
     }
 
-    /**
-     * 校验科室状态枚举值。
-     */
     private String requireStatus(String status) {
         String value = status == null ? "" : status.trim();
         if (value.isEmpty()) {
@@ -213,21 +219,11 @@ public class DeptService {
         return value;
     }
 
-    /**
-     * 可空文本去空白，空串转 null，避免写入无意义空字符串。
-     */
     private String trimToNull(String value) {
         if (value == null) {
             return null;
         }
         String trimmed = value.trim();
         return trimmed.isEmpty() ? null : trimmed;
-    }
-
-    /**
-     * 判断是否为唯一约束冲突。
-     */
-    private static boolean isUniqueViolation(SQLException e) {
-        return "23505".equals(e.getSQLState());
     }
 }

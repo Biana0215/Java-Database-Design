@@ -1,5 +1,6 @@
 package hospital.dao;
 
+import hospital.entity.PageResult;
 import hospital.entity.Patient;
 import hospital.util.DBUtil;
 
@@ -16,14 +17,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 患者数据访问类。
- * 本类不管理连接与事务，由 Service 传入 Connection。
+ * 患者数据访问类（双库兼容：openGauss + MySQL 8.4，支持真分页与安全 LIKE 转义）。
  */
 public class PatientDao {
 
-    /**
-     * 按主键查询患者，不存在时返回 null。
-     */
     public Patient findById(Connection conn, int patientId) throws SQLException {
         String sql = "select patient_id, patient_name, gender, birth_date, id_card, "
                 + "phone, address, create_time from patient where patient_id=?";
@@ -35,9 +32,6 @@ public class PatientDao {
         }
     }
 
-    /**
-     * 按身份证号精确查询患者，不存在时返回 null。
-     */
     public Patient findByIdCard(Connection conn, String idCard) throws SQLException {
         String sql = "select patient_id, patient_name, gender, birth_date, id_card, "
                 + "phone, address, create_time from patient where id_card=?";
@@ -49,48 +43,72 @@ public class PatientDao {
         }
     }
 
-    /**
-     * 按姓名、证件号或电话模糊查询患者，按 patient_id 升序最多返回 200 条；
-     * keyword 为 null 或空白时返回前 200 条。
-     */
+    /** 兼容旧调用，默认返回第 1 页最多 200 条。 */
     public List<Patient> search(Connection conn, String keyword) throws SQLException {
-        StringBuilder sql = new StringBuilder(
-                "select patient_id, patient_name, gender, birth_date, id_card, "
-                        + "phone, address, create_time from patient");
-        List<Object> params = new ArrayList<>();
-        if (keyword != null && !keyword.trim().isEmpty()) {
-            sql.append(" where (patient_name like ? or id_card like ? or phone like ?)");
-            String likeValue = "%" + keyword.trim() + "%";
+        return searchPage(conn, keyword, null, 1, 200).items();
+    }
+
+    /**
+     * 双库真分页查询：按姓名、证件号、电话或住址模糊匹配，可选性别筛选。
+     */
+    public PageResult<Patient> searchPage(Connection conn, String keyword, String gender,
+                                          int page, int pageSize) throws SQLException {
+        StringBuilder where = new StringBuilder(" where 1=1");
+        List<String> params = new ArrayList<>();
+        if (keyword != null && !keyword.isBlank()) {
+            where.append(" and (patient_name like ? escape '!' or id_card like ? escape '!'"
+                    + " or phone like ? escape '!' or address like ? escape '!')");
+            String likeValue = DBUtil.toLikePattern(keyword.trim());
+            params.add(likeValue);
             params.add(likeValue);
             params.add(likeValue);
             params.add(likeValue);
         }
-        sql.append(" order by patient_id limit 200");
+        if (gender != null && !gender.isBlank()) {
+            where.append(" and gender=?");
+            params.add(gender.trim());
+        }
+
+        int total;
+        try (PreparedStatement ps = conn.prepareStatement("select count(*) from patient" + where)) {
+            for (int i = 0; i < params.size(); i++) {
+                ps.setString(i + 1, params.get(i));
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                total = rs.next() ? rs.getInt(1) : 0;
+            }
+        }
+
+        int safePageSize = Math.max(1, pageSize);
+        int maxPage = total == 0 ? 1 : (total + safePageSize - 1) / safePageSize;
+        int safePage = Math.max(1, Math.min(page, maxPage));
+        int offset = (safePage - 1) * safePageSize;
 
         List<Patient> list = new ArrayList<>();
-        try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
-            for (int i = 0; i < params.size(); i++) {
-                ps.setString(i + 1, (String) params.get(i));
+        String sql = "select patient_id, patient_name, gender, birth_date, id_card, "
+                + "phone, address, create_time from patient"
+                + where + " order by patient_id desc limit ? offset ?";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            int i = 0;
+            for (; i < params.size(); i++) {
+                ps.setString(i + 1, params.get(i));
             }
+            ps.setInt(i + 1, safePageSize);
+            ps.setInt(i + 2, offset);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     list.add(mapRow(rs));
                 }
             }
         }
-        return list;
+        return new PageResult<>(list, safePage, safePageSize, total);
     }
 
-    /**
-     * 新增患者，使用 RETURNING patient_id 取回数据库生成的主键。
-     * create_time 传入 null 时用数据库 CURRENT_TIMESTAMP 兜底，避免覆盖列默认值。
-     */
     public int insert(Connection conn, Patient patient) throws SQLException {
         String sql = "insert into patient (patient_name, gender, birth_date, id_card, "
                 + "phone, address, create_time) "
-                + "values (?, ?, ?, ?, ?, ?, coalesce(?, current_timestamp)) "
-                + "returning patient_id";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                + "values (?, ?, ?, ?, ?, ?, coalesce(?, current_timestamp))";
+        return DBUtil.executeInsertReturningId(conn, sql, "patient_id", ps -> {
             ps.setString(1, patient.getPatientName());
             ps.setString(2, patient.getGender());
             setNullableDate(ps, 3, patient.getBirthDate());
@@ -98,15 +116,9 @@ public class PatientDao {
             ps.setString(5, patient.getPhone());
             ps.setString(6, patient.getAddress());
             setNullableTimestamp(ps, 7, patient.getCreateTime());
-            try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? rs.getInt(1) : 0;
-            }
-        }
+        });
     }
 
-    /**
-     * 按 patient_id 修改姓名、性别、出生日期、电话和地址，返回是否至少更新一行。
-     */
     public boolean update(Connection conn, Patient patient) throws SQLException {
         String sql = "update patient set patient_name=?, gender=?, birth_date=?, "
                 + "phone=?, address=? where patient_id=?";
@@ -121,9 +133,6 @@ public class PatientDao {
         }
     }
 
-    /**
-     * 将当前结果行映射为 Patient 实体，日期字段通过 DBUtil 转换。
-     */
     private Patient mapRow(ResultSet rs) throws SQLException {
         Patient patient = new Patient();
         patient.setPatientId(rs.getInt("patient_id"));
@@ -137,9 +146,6 @@ public class PatientDao {
         return patient;
     }
 
-    /**
-     * 设置可空的 DATE 参数，null 时写入 SQL NULL。
-     */
     private void setNullableDate(PreparedStatement ps, int index, LocalDate value) throws SQLException {
         if (value == null) {
             ps.setNull(index, Types.DATE);
@@ -148,9 +154,6 @@ public class PatientDao {
         }
     }
 
-    /**
-     * 设置可空的 TIMESTAMP 参数，null 时写入 SQL NULL。
-     */
     private void setNullableTimestamp(PreparedStatement ps, int index, LocalDateTime value)
             throws SQLException {
         if (value == null) {
