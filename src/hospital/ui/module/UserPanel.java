@@ -5,6 +5,7 @@ import hospital.entity.SysUser;
 import hospital.service.DoctorService;
 import hospital.service.SysUserService;
 import hospital.ui.common.TableUtil;
+import hospital.ui.common.UiTheme;
 import hospital.ui.common.UiUtil;
 
 import javax.swing.BorderFactory;
@@ -79,7 +80,7 @@ public class UserPanel extends JPanel {
 
     private JScrollPane buildTableArea() {
         JScrollPane scrollPane = new JScrollPane(table);
-        scrollPane.setBorder(BorderFactory.createTitledBorder("账号列表（自助注册的挂号员默认为停用，核实后请启用）"));
+        scrollPane.setBorder(UiTheme.tableTitle("账号列表（自助注册的挂号员默认为停用，核实后请启用）"));
         return scrollPane;
     }
 

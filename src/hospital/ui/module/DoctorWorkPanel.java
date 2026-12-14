@@ -6,6 +6,7 @@ import hospital.service.RegistrationService;
 import hospital.ui.Session;
 import hospital.ui.common.DateSpinner;
 import hospital.ui.common.TableUtil;
+import hospital.ui.common.UiTheme;
 import hospital.ui.common.UiUtil;
 
 import javax.swing.BorderFactory;
@@ -78,7 +79,7 @@ public class DoctorWorkPanel extends JPanel {
 
     private JScrollPane buildTableArea() {
         JScrollPane scrollPane = new JScrollPane(table);
-        scrollPane.setBorder(BorderFactory.createTitledBorder("我的门诊挂号单"));
+        scrollPane.setBorder(UiTheme.tableTitle("我的门诊挂号单"));
         return scrollPane;
     }
 

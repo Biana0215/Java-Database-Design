@@ -12,19 +12,13 @@ import java.sql.Statement;
 import java.util.Properties;
 
 /**
- * 课设环境自检工具：一次跑完驱动 / 连接 / 建表 / 事务 / 约束 / 中文 六项检查。
- *
- * 用法（Windows 命令行，注意 -cp 用分号分隔）：
- *   javac -encoding UTF-8 -cp ".;opengauss-jdbc.jar" DbCheck.java
- *   java  -cp ".;." DbCheck db-opengauss.properties
- *
- * 在 IDEA 里直接右键 Run 也行，把配置文件路径填进 Program arguments。
- *
- * 注意：本类只会在目标库里建一张临时表 env_check，跑完自动删除，不会碰你已有的表。
+ * openGauss JDBC 七项自检。仅写入当前会话的临时表，连接关闭时自动清理。
+ * 从仓库根目录运行，参数为 UTF-8 配置文件路径，详见同目录 README.md。
  */
 public class DbCheck {
 
-    private static final String TMP_TABLE = "env_check";
+    private static final String TMP_NAME = "env_check";
+    private static final String TMP_TABLE = "pg_temp." + TMP_NAME;
 
     public static void main(String[] args) {
         String cfgFile = args.length > 0 ? args[0] : "db-opengauss.properties";
@@ -88,13 +82,12 @@ public class DbCheck {
 
             // ---- 4. 建临时表 ----
             try (Statement st = conn.createStatement()) {
-                st.executeUpdate("CREATE TABLE IF NOT EXISTS " + TMP_TABLE
-                        + " (id INT PRIMARY KEY, note VARCHAR(50))");
-                st.executeUpdate("DELETE FROM " + TMP_TABLE);
-                System.out.println("[OK]   4. 建表 / 清空成功（" + TMP_TABLE + "）");
+                st.executeUpdate("CREATE TEMP TABLE " + TMP_NAME
+                        + " (id INT PRIMARY KEY, note VARCHAR(50)) ON COMMIT PRESERVE ROWS");
+                System.out.println("[OK]   4. 创建会话临时表成功（" + TMP_TABLE + "）");
             } catch (SQLException e) {
                 System.out.println("[FAIL] 4. 建表失败 : " + e.getMessage());
-                System.out.println("       如果是权限问题，换成你有建表权限的库/模式再试");
+                System.out.println("       请确认当前账号有创建临时表的权限");
                 return;
             }
 
@@ -113,7 +106,7 @@ public class DbCheck {
                                            : "[FAIL] 5. 回滚后仍有 " + n + " 行，事务没生效"));
             } catch (SQLException e) {
                 System.out.println("[FAIL] 5. 事务测试出错 : " + e.getMessage());
-                try { conn.setAutoCommit(true); } catch (SQLException ignore) { }
+                return;
             }
 
             // ---- 6. 事务提交 + 中文写入 ----
@@ -136,29 +129,28 @@ public class DbCheck {
                 }
             } catch (SQLException e) {
                 System.out.println("[FAIL] 6. 提交测试出错 : " + e.getMessage());
-                try { conn.setAutoCommit(true); } catch (SQLException ignore) { }
+                return;
             }
 
-            // ---- 7. 主键约束（课设里"订房冲突/号源重复"就靠它兜底）----
+            // ---- 7. 主键约束：只有唯一冲突才算通过----
             try (PreparedStatement ps = conn.prepareStatement(
                     "INSERT INTO " + TMP_TABLE + " (id, note) VALUES (?, ?)")) {
                 ps.setInt(1, 903); ps.setString(2, "重复主键");
                 ps.executeUpdate();
                 System.out.println("[FAIL] 7. 重复主键竟然插入成功，约束没生效");
             } catch (SQLException e) {
-                System.out.println("[OK]   7. 主键唯一约束生效，重复插入被拦下");
+                if ("23505".equals(e.getSQLState())) {
+                    System.out.println("[OK]   7. 主键唯一约束生效，重复插入被拦下");
+                } else {
+                    System.out.println("[FAIL] 7. 检查主键约束时发生其他错误：" + e.getMessage());
+                }
                 System.out.println("       SQLState=" + e.getSQLState() + " errorCode=" + e.getErrorCode());
-                System.out.println("       （代码里据此判断重复预约，不要靠先查后插）");
             }
 
             System.out.println("------------------------------------------------------------");
             System.out.println("自检结束。上面 7 项如果全是 [OK]，你的 JDBC 环境可以直接开工。");
 
         } finally {
-            // 清理：删掉临时表，不留痕迹
-            try (Statement st = conn.createStatement()) {
-                st.executeUpdate("DROP TABLE IF EXISTS " + TMP_TABLE);
-            } catch (SQLException ignore) { }
             try { conn.close(); } catch (SQLException ignore) { }
         }
     }

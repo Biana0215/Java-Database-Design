@@ -5,6 +5,7 @@ import hospital.entity.Doctor;
 import hospital.service.DeptService;
 import hospital.service.DoctorService;
 import hospital.ui.common.TableUtil;
+import hospital.ui.common.UiTheme;
 import hospital.ui.common.UiUtil;
 
 import javax.swing.BorderFactory;
@@ -82,7 +83,7 @@ public class DoctorPanel extends JPanel {
 
     private JScrollPane buildTableArea() {
         JScrollPane scrollPane = new JScrollPane(table);
-        scrollPane.setBorder(BorderFactory.createTitledBorder("医生列表"));
+        scrollPane.setBorder(UiTheme.tableTitle("医生列表"));
         return scrollPane;
     }
 

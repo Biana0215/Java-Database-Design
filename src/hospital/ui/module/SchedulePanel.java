@@ -7,6 +7,7 @@ import hospital.service.ScheduleService;
 import hospital.service.SlotService;
 import hospital.ui.common.DateSpinner;
 import hospital.ui.common.TableUtil;
+import hospital.ui.common.UiTheme;
 import hospital.ui.common.UiUtil;
 import hospital.ui.module.dialog.ScheduleCreateDialog;
 import hospital.ui.module.dialog.SlotDetailDialog;
@@ -90,7 +91,7 @@ public class SchedulePanel extends JPanel {
 
     private JScrollPane buildTableArea() {
         JScrollPane scrollPane = new JScrollPane(table);
-        scrollPane.setBorder(BorderFactory.createTitledBorder("排班列表（剩余号源实时统计）"));
+        scrollPane.setBorder(UiTheme.tableTitle("排班列表（剩余号源实时统计）"));
         return scrollPane;
     }
 

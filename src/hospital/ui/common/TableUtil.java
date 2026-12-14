@@ -25,12 +25,11 @@ import java.util.List;
  */
 public final class TableUtil {
 
-    private static final int ROW_HEIGHT = 30;
     private static final int CELL_PADDING = 8;
     private static final int FONT_SIZE = 14;
 
     /** 列名含这些关键字时按键数字列处理（右对齐）。 */
-    private static final String[] NUMERIC_KEYWORDS = {"数", "量", "额", "率", "人次", "笔数", "号"};
+    private static final String[] NUMERIC_KEYWORDS = {"数", "量", "额", "率", "人次", "笔数", "费用"};
 
     /** 选中行底色：主色 15% 叠加白底。 */
     private static final Color SELECTION_BACKGROUND = UiTheme.blend(UiTheme.PRIMARY, Color.WHITE, 0.15);
@@ -51,6 +50,29 @@ public final class TableUtil {
         };
 
         JTable table = new JTable(model) {
+            private final JLabel badge = new JLabel("", SwingConstants.CENTER) {
+                @Override protected void paintComponent(java.awt.Graphics graphics) {
+                    var g = (java.awt.Graphics2D) graphics.create();
+                    g.setColor(getBackground());
+                    g.fillRect(0,0,getWidth(),getHeight());
+                    g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
+                    int width = Math.min(getWidth()-4, getFontMetrics(getFont()).stringWidth(getText())+22);
+                    g.setColor(UiTheme.blend(getForeground(),Color.WHITE,0.11));
+                    g.fillRoundRect((getWidth()-width)/2,(getHeight()-24)/2,width,24,22,22);
+                    g.dispose();
+                    super.paintComponent(graphics);
+                }
+            };
+
+            @Override protected void paintComponent(java.awt.Graphics graphics) {
+                super.paintComponent(graphics);
+                if (getRowCount() == 0) {
+                    String message="暂无符合条件的记录";
+                    graphics.setColor(UiTheme.TEXT_MUTED);
+                    graphics.drawString(message,(getWidth()-graphics.getFontMetrics().stringWidth(message))/2,getHeight()/2+5);
+                }
+            }
+
             @Override
             public Component prepareRenderer(TableCellRenderer renderer, int row, int column) {
                 Component cell = super.prepareRenderer(renderer, row, column);
@@ -60,6 +82,22 @@ public final class TableUtil {
                 } else {
                     // 1 基的偶数行铺浅灰，形成斑马纹
                     cell.setBackground(row % 2 == 1 ? UiTheme.ZEBRA : Color.WHITE);
+                }
+                String heading = getColumnName(column);
+                if (heading.contains("状态")) {
+                    String status = String.valueOf(getValueAt(row,column));
+                    Color color = switch(status) {
+                        case "正常", "可挂", "启用", "已收费", "在职", "已就诊" -> UiTheme.SUCCESS;
+                        case "已挂号", "已挂" -> UiTheme.BLUE;
+                        case "停诊" -> UiTheme.DANGER;
+                        case "未收费", "待收费" -> UiTheme.WARNING;
+                        default -> UiTheme.TEXT_MUTED;
+                    };
+                    badge.setBackground(cell.getBackground());
+                    badge.setForeground(color);
+                    badge.setText(status);
+                    badge.setFont(UiTheme.font(Font.PLAIN,13));
+                    return badge;
                 }
                 if (cell instanceof JLabel) {
                     JLabel label = (JLabel) cell;
@@ -72,7 +110,7 @@ public final class TableUtil {
                 return cell;
             }
         };
-        table.setRowHeight(ROW_HEIGHT);
+        table.setRowHeight(UiTheme.ROW_HEIGHT);
         table.setFont(UiTheme.font(Font.PLAIN, FONT_SIZE));
         table.setForeground(UiTheme.TEXT_PRIMARY);
         table.setBackground(Color.WHITE);
@@ -90,7 +128,7 @@ public final class TableUtil {
 
         JTableHeader header = table.getTableHeader();
         header.setFont(UiTheme.font(Font.BOLD, FONT_SIZE));
-        header.setPreferredSize(new Dimension(0, 34));
+        header.setPreferredSize(new Dimension(0, UiTheme.HEADER_HEIGHT));
         header.setDefaultRenderer(new HeaderRenderer());
         return table;
     }
@@ -134,7 +172,7 @@ public final class TableUtil {
     }
 
     /**
-     * 列名关键字判定：数、量、额、率、人次、笔数、号 视为数字列。
+     * 列名关键字判定：数、量、额、率、人次、笔数、费用 视为数字列。
      */
     private static boolean isNumericColumn(String columnName) {
         if (columnName == null) {
@@ -183,10 +221,10 @@ public final class TableUtil {
         public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected,
                                                        boolean hasFocus, int row, int column) {
             super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
-            setHorizontalAlignment(SwingConstants.CENTER);
-            setFont(UiTheme.font(Font.BOLD, FONT_SIZE));
+            setHorizontalAlignment(isNumericColumn(String.valueOf(value)) ? SwingConstants.RIGHT : SwingConstants.CENTER);
+            setFont(UiTheme.font(Font.BOLD, 13));
             setBackground(UiTheme.TABLE_HEADER_BG);
-            setForeground(UiTheme.TEXT_PRIMARY);
+            setForeground(UiTheme.TEXT_MUTED);
             setBorder(BorderFactory.createEmptyBorder(0, CELL_PADDING, 0, CELL_PADDING));
             return this;
         }

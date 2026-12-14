@@ -1,269 +1,167 @@
 # 医院挂号系统
 
-软件系统综合设计课程设计 · 4 人小组 · Java Swing + openGauss
+《软件系统综合设计》课程设计 · 4 人小组 · 2 周开发周期
 
-面向医院门诊的**挂号—收费—就诊**闭环管理系统：管理员维护科室、医生与排班号源，挂号员建档挂号收费，医生查看当日患者并确认就诊，管理员查看四类统计报表。
+面向医院门诊的 Java 桌面应用。挂号员为患者建档、选号和收费，医生查看本人排班并确认就诊，管理员负责排班、停诊处理与门诊统计。系统保留退号和退费记录，支持在同一号源上重新挂号。
 
----
+**JDK 26** · **Swing + FlatLaf 3.8** · **JDBC** · **openGauss**
 
-## 一、功能概览
+[快速开始](#快速开始) · [演示账号](#演示账号) · [功能与权限](#功能与权限) · [数据库脚本](#数据库脚本) · [开发与验收](#开发与验收)
 
-22 条功能，按角色与模块划分（P0 必须 / P1 应该 / P2 可选）。
+![管理员门诊概览：今日挂号、出诊号源、退款、净收入及科室统计](docs/images/overview.png)
+
+<details>
+<summary>查看登录与注册入口</summary>
+
+![门诊工作站登录页，支持显示密码及申请挂号员账号](docs/images/login.png)
+
+</details>
+
+## 快速开始
+
+### 1. 打开工程
+
+用 IntelliJ IDEA 打开仓库根目录。项目不使用 Maven 或 Gradle，依赖已随仓库提供。
+
+1. 在 **File → Project Structure** 中选择 **JDK 26**，项目编码使用 UTF-8。
+2. 将 `src/` 标记为 **Sources Root**，在 **Libraries** 中将 [lib/](lib/) 下的 `flatlaf-3.8.jar` 和 `opengauss-jdbc-5.1.0-og.jar` 添加到当前模块。
+3. 将运行配置的工作目录设为仓库根目录，主类为 [`hospital.App`](src/hospital/App.java)。
+
+### 2. 连接 openGauss
+
+**组员接入已初始化的 v1.2 共享库时，不需要执行任何建表或造数脚本。** 新建演示库或升级旧库，请先按[数据库脚本](#数据库脚本)选择对应步骤。
+
+复制 [`src/db.properties.example`](src/db.properties.example) 为 `src/db.properties`，按实际环境填写 `url`、`user` 和 `password`。数据库密码与下方的系统登录密码不同。本地配置已由 Git 忽略，不要提交。
+
+| 配置项 | 说明 |
+|---|---|
+| 驱动类 | `org.opengauss.Driver` |
+| JDBC 地址格式 | `jdbc:opengauss://主机:端口/hospital` |
+| 读取顺序 | 工作目录的 `db.properties` → `src/db.properties` → classpath 中的 `/db.properties`，使用第一个找到的文件 |
+
+### 3. 启动与试用
+
+在 IDEA 运行 `hospital.App`，用 `admin` 登录查看「门诊概览」。要演示一笔业务，可用 `guahao` 给患者挂明天的号，收费后退号，再换一位患者挂回同一号码。完整的就诊、停诊退费和双客户端演示见[演示与实库验收](docs/08_演示与实库验收.md)。
+
+<details>
+<summary>不使用 IDEA：在项目根目录用 Windows PowerShell 编译运行</summary>
+
+```powershell
+$build = (New-Item -ItemType Directory -Force -Path 'out/classes').FullName
+$files = (Get-ChildItem 'src/hospital' -Recurse -Filter '*.java').FullName
+javac -encoding UTF-8 -cp 'lib/*' -d $build $files
+if ($LASTEXITCODE -eq 0) { java -cp "$build;lib/*" hospital.App }
+```
+
+导出可运行 JAR 时，两个依赖都必须随包提供并加入运行时 classpath。请将真实的 `db.properties` 放在工作目录，不要打包进 JAR。
+
+</details>
+
+## 演示账号
+
+下表为 `02_data.sql` 创建的教学账号，**初始密码均为 `123456`**。修改后以当前库为准。账号密码以 SHA-256 摘要保存在 `sys_user.pwd_hash`。
+
+| 角色 | 用户名 | 侧栏入口 |
+|---|---|---|
+| 管理员 | `admin` | 门诊概览 + 16 个业务入口，共 17 项 |
+| 挂号员 | `guahao`、`guahao2` | 患者管理、挂号、退号、收费、日结汇总 |
+| 医生 | `doctor1`（张明远） | 今日挂号、就诊确认，仅处理本人排班 |
+
+管理员可以看到医生工作菜单，但不能代替医生确认就诊。演示医生操作时请切换到 `doctor1`。
+
+## 功能与权限
+
+### 门诊概览
+
+管理员进入概览页或点击「刷新」时，系统在后台查询当日数据。首页展示四项指标、科室挂号量前五名和号源使用率，可直接进入患者管理、办理挂号、收费登记和排班查询。
+
+| 指标 | 统计口径 |
+|---|---|
+| 今日挂号 | 今天创建的挂号单，含已退号单；预约明天的号也计入今天 |
+| 今日出诊号源 | 出诊日期为今天的全部号源，含停用号源。使用率 = 已挂数 ÷ 号源总数 |
+| 今日退款 | 今天发生退费的收费单笔数。未收费就退号不算退款 |
+| 今日净收入 | 今天的收款金额减去今天的退款金额，与「日结汇总」一致 |
+
+### 账号与本机设置
+
+- **申请账号**：登录页点击「注册账号」。用户名不超过 30 个 UTF-8 字节，密码至少 6 位，需输入两次。新账号默认为停用的挂号员，管理员在「用户管理 → 刷新」中核实后选中并启用。医生账号由管理员创建并关联医生。
+- **修改密码**：登录后点击右上角「修改密码」，输入当前密码和两次新密码。新密码至少 6 位，且不能与当前密码相同。成功后自动退出，需重新登录。管理员还可在「用户管理」重置他人密码。
+- **数据库配置**：仅用户名为 `admin` 且处于启用状态的管理员可见。可「测试连接」或「验证并保存」；更改地址或数据库用户名时，必须重新输入数据库密码。保存只修改本机配置，不迁移数据。**完全退出并重启程序**后才切换连接。若原配置错误导致无法登录，请手动修正本地文件。
+
+### 课程功能清单
+
+下表沿用[需求一页纸](docs/01_需求一页纸.md)的 22 个功能编号。概览与账号扩展不另行编号。
 
 | 模块 | 功能 |
 |---|---|
-| 基础资料 | F01 患者建档 · F02 患者查询与修改 · F03 科室维护 · F04 医生维护 · F21 登录与权限 · F22 用户管理 |
+| 基础资料与权限 | F01 患者建档 · F02 患者查询与修改 · F03 科室维护 · F04 医生维护 · F21 登录与权限 · F22 用户管理 |
 | 排班号源 | F05 排班生成 · F06 号源生成与停诊 · F07 排班查询 |
 | 挂号收费 | F08 挂号 · F09 挂号费计算 · F10 挂号单查询 · F11 退号 · F12 号源回滚 · F13 收费登记 · F14 日结汇总 |
 | 医生工作 | F15 医生工作台 · F16 就诊确认 |
 | 统计报表 | F17 挂号量统计 · F18 号源使用率 · F19 退号率 · F20 收入统计 |
 
-### 角色权限
+## 数据库脚本
 
-| 角色 | 可见菜单 |
+适用环境：openGauss（GaussDB Kernel，`server_version` 报 9.2.4），`ENCODING=UTF8`、`LC_COLLATE=C`、`DBCOMPATIBILITY=A`。先连接目标数据库，8 张业务表均在 `public` 模式下。
+
+> [!WARNING]
+> `01_schema.sql` 会删除并重建 8 张表，**只用于新库或明确要重置的演示库**。不要在共享库上执行，也不要单独重跑 `02_data.sql`，否则会遇到科室名等唯一约束冲突。
+
+| 目标 | 按顺序执行 |
 |---|---|
-| 管理员 | 全部 16 项 |
-| 挂号员 | 患者管理、挂号、退号、收费、日结汇总 |
-| 医生 | 今日挂号、就诊确认 |
+| 新建或重置独立演示库 | [01 建表](sql/01_schema.sql) → [02 初始化演示数据](sql/02_data.sql) → [04 核对](sql/04_verify.sql) |
+| 从 v1.0 保留数据升级 | [03 升至 v1.1](sql/03_upgrade.sql) → [05 升至 v1.2](sql/05_upgrade_v1_2.sql) → [04 核对](sql/04_verify.sql) |
+| 从 v1.1 保留数据升级 | [05 升至 v1.2](sql/05_upgrade_v1_2.sql) → [04 核对](sql/04_verify.sql) |
+| 已有 v1.2 库 | 无需升级；可用 [04 核对](sql/04_verify.sql) 只读检查数据一致性 |
+| 演示数据日期已过 | 仅在已导入 02 的 v1.2 教学演示库执行 [06 补充演示数据](sql/06_demo_refresh.sql) → [04 核对](sql/04_verify.sql) |
 
-### 默认账号
+- **初始化**：02 按数据库当天造数，包含 10 个科室、40 位医生、300 位患者、60 个排班、1,800 个号源、1,000 张挂号单及对应收费记录、4 个账号。
+- **升级**：先退出旧客户端并备份，使用 [upgrade_baseline.sql](tools/验收/upgrade_baseline.sql) 对比升级前后的行数与金额。03、05 是一次性脚本，不要在新库重复执行。04 的四项 `failures` 均应为 0。
+- **补数据**：06 只补数据库今天、明天、后天缺失的示例排班，并为新增排班生成号源和示例单据，不覆盖已有排班。用 [demo_lookup.sql](tools/验收/demo_lookup.sql) 查找可演示的单据和号码。
 
-| 用户名 | 密码 | 角色 |
-|---|---|---|
-| `admin` | `123456` | 管理员 |
-| `guahao` / `guahao2` | `123456` | 挂号员 |
-| `doctor1` | `123456` | 医生（关联张明远） |
+## 关键业务规则
 
-系统账号密码以 SHA-256 摘要存储，不存明文。
-
-- **注册账号**：登录页选择「注册账号」，填写用户名（UTF-8 最多 30 字节）和两次密码（至少 6 位）。自助注册只创建停用的挂号员账号，管理员在「用户管理」刷新列表，核实身份后选中账号并启用。医生账号仍由管理员创建并关联医生。
-- **修改密码**：登录后点击右上角「修改密码」，输入当前密码和两次新密码。成功后自动退出，请重新登录。管理员为他人重置密码仍在「用户管理」操作。
-- **数据库配置**：只有用户名为 `admin` 且启用的管理员能从右上角进入。可测试连接或验证并保存；更改 JDBC 地址或数据库用户名时必须填写数据库密码。保存只更新本地配置，不迁移数据，完全退出并重新运行 `hospital.App` 后生效。请使用已初始化的 v1.2 库。
-
----
-
-## 二、技术栈
-
-| 项 | 版本 / 说明 |
+| 场景 | 处理方式 |
 |---|---|
-| JDK | 26（不用 preview 特性） |
-| GUI | Swing + **FlatLaf 3.8**（浅色主题，视觉参数集中在 `UiTheme`） |
-| 数据访问 | 原生 JDBC + `PreparedStatement`，无 ORM |
-| 数据库 | openGauss（GaussDB Kernel V500R002C00，`server_version` 报 9.2.4） |
-| 驱动 | `lib/opengauss-jdbc-5.1.0-og.jar`，驱动类 `org.opengauss.Driver` |
-| 构建 | 纯 IDEA 工程，无 Maven / Gradle，依赖放 `lib/` |
+| 号源占用 | 每个号一条 `slot`，剩余号数实时统计「可挂」记录。锁定排班后条件更新号源，影响行数为 0 表示占号失败。部分唯一索引确保每个号源最多只有一张「已挂号」或「已就诊」的有效单 |
+| 挂号截止 | 按客户端本地时间，当天上午号 12:00、下午号 18:00 截止。选号和提交都校验 |
+| 价格与科室 | 挂号单保留医生配置价和本单金额，管理员改价必填原因。排班保存当时科室，医生调科后旧排班暂停新挂号，历史报表归属不变 |
+| 收费与就诊 | 正常排班的「已挂号」「已就诊」单均可收费，每单限一次。已退号不能收费；已就诊不能退号 |
+| 停诊 | 未挂出的号源批量停用，已挂单不自动退号，禁止收费和确认就诊。到「退号 → 停诊待处理」办理 |
+| 退号事务 | 仅今天或未来出诊的「已挂号」单可退。记录退号人、原因与时间，正常号源改回可挂，停诊号源改为停用，已收费则同步退费。任一步失败整体回滚 |
+| 报表日期 | 挂号量、退号率按挂号日，号源使用率按出诊日。科室收入统计按收费日计算历史收款总额，跨日退款和净额查日结 |
 
----
+## 开发与验收
 
-## 三、目录结构
-
-```
-Java_Database_Design/
-├─ lib/                         依赖 jar（随仓库分发）
-│  ├─ opengauss-jdbc-5.1.0-og.jar
-│  └─ flatlaf-3.8.jar
-├─ sql/
-│  ├─ 01_schema.sql             建表 + 约束 + 索引（含 DROP，可重复执行）
-│  ├─ 02_data.sql               造数：科室10/医生40/患者300/排班60/号源1800/挂号1000/收费901/用户4
-│  ├─ 03_upgrade.sql           现有 1.0 库保留数据升级
-│  ├─ 04_verify.sql            只读数据一致性核对
-│  └─ 05_upgrade_v1_2.sql      现有 1.1 库保留数据升级至 1.2
-├─ docs/                        需求、表清单、分工、协作说明
-├─ tools/环境验证/              DbCheck.java：JDBC 七项自检与报错对照表
-└─ src/
-   ├─ db.properties.example     连接配置模板（复制为 db.properties 后填密码）
-   └─ hospital/
-      ├─ App.java               程序入口（先装 FlatLaf，再应用 UiTheme）
-      ├─ entity/                8 张表对应实体 + stat/ 下 3 个统计 DTO
-      ├─ util/DBUtil.java       连接与资源释放
-      ├─ dao/                   9 个 DAO（8 张表 + StatsDao 聚合查询）
-      ├─ service/               9 个 Service + BusinessException（事务与业务校验）
-      └─ ui/
-         ├─ LoginFrame / MainFrame / Session
-         ├─ common/             UiUtil、TableUtil、DateSpinner、UiTheme
-         └─ module/             13 个业务面板 + dialog/ 3 个对话框
+```text
+src/hospital/
+├── App.java        启动入口：FlatLightLaf.setup() → UiTheme.apply()
+├── ui/             登录、主窗口、账号对话框、会话
+│   ├── common/     主题、表格、日期控件、Java2D 插画与图标
+│   └── module/     门诊概览、业务面板及 dialog/ 对话框
+├── service/        业务校验、事务、挂号截止规则、数据库配置
+├── dao/            原生 JDBC 与 PreparedStatement，含统计聚合
+├── entity/         8 张表的实体，stat/ 下为统计结果对象
+└── util/DBUtil.java 读取本地配置、提供连接与资源释放工具
 ```
 
----
+按 `ui → service → dao → entity` 分层。界面不写 SQL、不直接创建 DAO。Service 获取连接并管理事务；DAO 的数据库方法以 `Connection` 为第一个参数，不自行连接、提交或回滚。以挂号为例：[RegisterPanel](src/hospital/ui/module/RegisterPanel.java) → [RegistrationService](src/hospital/service/RegistrationService.java) → [SlotDao](src/hospital/dao/SlotDao.java) 条件占号 → [RegistrationDao](src/hospital/dao/RegistrationDao.java) 写单并返回主键。
 
-## 四、快速开始
+<details>
+<summary>本项目的 openGauss 方言约定</summary>
 
-**1. 准备 JDK 与依赖**
+- A 兼容模式下 `VARCHAR(n)` 按字节计，常用汉字按 3 个 UTF-8 字节预留。金额使用 `NUMERIC(8,2)`。
+- 时间戳查询按 `reg_time >= ? AND reg_time < ?` 传入当天与次日零点。不要使用 `CAST(reg_time AS date) = CURRENT_DATE`，本库转换后仍保留时间。
+- 主键用 `SERIAL`，插入后用 `RETURNING`。不使用 `GENERATED AS IDENTITY`、`ON CONFLICT`、`FILTER (WHERE ...)` 或 `LATERAL`；需要时分别采用自增序列、`ON DUPLICATE KEY UPDATE`、`SUM(CASE WHEN ... THEN 1 ELSE 0 END)` 或子查询。
+- 标识符统一用小写下划线、不加双引号，不使用跨库查询。
 
-- IDEA 中 `Project Structure → SDK` 选 JDK 26
-- `Project Structure → Libraries` 加入 `lib/` 下两个 jar（缺 `flatlaf` 会报找不到 `FlatLightLaf`）
-- 把 `src` 标记为 Sources Root
+</details>
 
-**2. 配置数据库连接**
-
-复制 `src/db.properties.example` 为 `src/db.properties`，填入密码：
-
-```properties
-driver=org.opengauss.Driver
-url=jdbc:opengauss://192.168.98.129:7654/hospital
-user=test_user
-password=你的密码
-```
-
-本机数据库密码保存在本地 `db.properties`，不要提交或分享。项目根目录存在 `db.properties` 时优先使用它，否则使用 `src/db.properties`，最后才回退到 classpath 资源。界面保存写回对应的本地文件（仅有 classpath 资源时写入工作目录），这些文件已被 Git 忽略。若配置错误无法登录，请手工修正文件后重启。
-
-**3. 初始化数据库**
-
-在 openGauss 中确认存在 `hospital` 库（编码 UTF8），新建演示库时**按顺序**执行：
-
-```
-sql/01_schema.sql    ← 会先 DROP 再建表，已有数据会被清空
-sql/02_data.sql      ← 只能在 01 之后执行一次，重复执行会撞 dept_name 唯一约束
-```
-
-已有 1.1 库时，退出旧客户端并备份，再执行 `sql/05_upgrade_v1_2.sql`。已有 1.0 库时先执行 `sql/03_upgrade.sql`，再执行 1.2 升级脚本。升级后执行 `sql/04_verify.sql`，各项异常数应为 0。升级前后的记录数和原始金额可用 `tools/验收/upgrade_baseline.sql` 核对。
-
-**4. 运行**
-
-运行 `hospital.App` 的 `main`，用上表账号登录。
-
-**5. 自检（可选）**
-
-`tools/环境验证/DbCheck.java` 做 7 项检查（驱动、连接、查询、建表、事务回滚、提交与中文、主键约束），全 `[OK]` 说明环境正常。
-
----
-
-## 五、分层架构
-
-```
-ui/       界面层   显示数据、收集输入、弹提示
-  ↓
-service/  业务层   校验规则 + 事务边界
-  ↓
-dao/      数据层   只写 SQL，一个方法一条查询
-  ↓
-entity/   实体层   一个对象 = 表里一行
-  ↓
-        openGauss
-```
-
-`util/DBUtil` 只负责给 Service 提供连接。
-
-**关键约定**：DAO 的所有方法第一个参数都是 `Connection`，DAO 内部不取连接、不提交、不回滚。连接与事务全部由 Service 管理——因为一次挂号要动 3 张表，必须共用一个事务。
-
-### 一条完整调用链（挂号）
-
-```
-RegisterPanel 收集 patientId、slotId、operatorId
-  ↓
-RegistrationService.register(...)
-  ├─ conn.setAutoCommit(false)
-  ├─ 锁定排班行
-  ├─ 校验患者 / 号源 / 排班 / 停诊 / 是否过期
-  ├─ SlotDao.markUsed(conn, slotId)   ← 返回 false 立即抛"该号已被挂走"
-  ├─ RegistrationDao.insert(...)      ← RETURNING 取回主键
-  └─ conn.commit()
-```
-
----
-
-## 六、数据库约定（踩过的坑）
-
-### 1. `VARCHAR(n)` 的 n 是**字节**，不是字符
-
-库为 `DBCOMPATIBILITY=A`（Oracle 兼容模式），实测 `VARCHAR(20)` 存 7 个汉字报 `22001`。
-
-| 用途 | 类型 |
+| 需要做什么 | 资料 |
 |---|---|
-| 编号、状态码 | `VARCHAR(20)` |
-| 姓名、科室名、职称 | `VARCHAR(60)` |
-| 地址、备注 | `VARCHAR(200)` |
-| 金额 | `NUMERIC(10,2)` |
-| 日期 / 时间 | `DATE` / `TIMESTAMP` |
+| 了解需求和数据模型 | [需求一页纸](docs/01_需求一页纸.md) · [表清单与关系](docs/02_表清单.md) · [接口与业务约定](docs/04_接口约定.md) |
+| 加入开发 | [分工表](docs/03_分工表.md) · [协作接入说明](docs/06_协作接入说明.md) · [早期开发记录](docs/05_开发提示词.md) |
+| 排查连接与运行问题 | [JDBC 环境验证](tools/环境验证/README.md) |
+| 准备答辩或回归测试 | [验收用例](docs/07_验收用例.md) · [演示与实库验收](docs/08_演示与实库验收.md) |
 
-> 1 个汉字占 3 字节，中文列按 3 倍预留。
-
-### 2. 日期比较不能用 CAST
-
-本库 `CAST(timestamp AS date)` **不会截断时间**（Oracle 兼容语义），`WHERE CAST(reg_time AS date) = CURRENT_DATE` 永远返回 0 行。
-
-```sql
--- 正确
-WHERE reg_time >= ? AND reg_time < ?        -- 传当天与次日
-WHERE TO_CHAR(reg_time,'YYYY-MM-DD') = ?
-```
-
-> 注意：SQL 层的 `CAST` 有问题，但 JDBC 层 `rs.getDate()` 对 DATE 列是正常的，`DBUtil.toLocalDate` 可放心用。
-
-### 3. 内核是 PG 9.2，这些写法不可用
-
-| 禁止 | 替代 |
-|---|---|
-| `GENERATED ALWAYS AS IDENTITY` | `SERIAL` |
-| `ON CONFLICT (...)` | `ON DUPLICATE KEY UPDATE` |
-| `COUNT(*) FILTER (WHERE ...)` | `SUM(CASE WHEN ... THEN 1 ELSE 0 END)` |
-| `LATERAL` | 子查询 / 相关子查询 |
-| 双引号标识符、驼峰表名 | 全小写下划线（未加引号会被折成小写） |
-| 跨库查询 `库名.表名` | 单库 `hospital`，表都在 `public` |
-
-可用：窗口函数、`WITH ... INSERT`、`string_agg`、`LIMIT/OFFSET`、`DATE - DATE`（得整数天）。
-
----
-
-## 七、关键业务口径
-
-| 规则 | 说明 |
-|---|---|
-| **重复挂号防重** | 同一排班的业务写入先锁排班行。号源通过条件更新占用，数据库用部分唯一索引保证每个号源至多一张有效单 |
-| **退号条件** | 仅「已挂号且未就诊」，且**就诊日期不早于今天**（今天与未来号可退，过期号不可退） |
-| **退号事务** | 挂号单置已退号 + 正常号源释放或停诊号源停用 + 已收款单同步退费，三张表同一事务，任一失败整体回滚 |
-| **挂号费快照** | 挂号时记录医生配置价和挂号单金额。管理员改价时必填原因。挂号单列表的「单据明细」显示原价、收款金额、改价原因和退号办理信息 |
-| **挂号截止** | 按应用客户端本地时间，上午 12:00、下午 18:00 截止。到点后关闭选号并拒绝挂号提交 |
-| **历史科室** | 排班生成时保存科室。医生调科后，旧排班暂停新增挂号，原单及报表继续归属排班科室 |
-| **停诊** | 排班置停诊后，未挂号的号源批量置「停用」；已挂号的在「退号 → 停诊待处理」办理，不能收费或确认就诊 |
-| **收费限制** | 已退号的单不能收费；停诊排班的单不能收费；一张挂号单只能收费一次 |
-| **剩余号数** | 不存字段，用 `COUNT(*) WHERE status='可挂'` 实时计算 |
-| **号源使用率** | = 已挂数 ÷ 号源总数（**停诊号源计入分母**） |
-| **查询上限** | 患者查询最多返回 200 条，挂号单查询最多 500 条，界面不提示 |
-
----
-
-## 八、开发与协作
-
-- 分支：`main` 只放能跑的版本；个人开 `feat/<模块>`，每天合并一次
-- 提交信息带前缀：`[A] 完成排班生成 F05`，便于导出分工证据
-- 表结构只由 A 修改，改完必须同步 `sql/01_schema.sql` 并通知全组
-- 不要在 DBX / Navicat 里手改表结构，也不要用 `DROP`
-- 数据库重置：`01 → 02`，顺序不能反
-
----
-
-## 九、文档索引（`docs/`）
-
-| 文件 | 内容 |
-|---|---|
-| `01_需求一页纸.md` | 角色、22 条功能、验收场景、范围与排除项 |
-| `02_表清单.md` | 8 张表字段与约束、关系清单、三个设计要点 |
-| `03_分工表.md` | 四人分工、协作约定、进度咬合点、答辩预演问题 |
-| `04_接口约定.md` | 事务接口、权限与报表口径 |
-| `07_验收用例.md` | 联调步骤、并发与报表验收 |
-| `08_演示与实库验收.md` | 演示查询、升级前后对账、运行自动验收 |
-| `5_开发提示词.md` | 分批生成代码用的提示词（含环境与方言约束） |
-| `06_协作接入说明.md` | 组员克隆、配置、环境验证的步骤 |
-
-`tools/环境验证/README.md` 另附常见报错对照表（驱动未加、连接拒绝、认证失败、时区、中文乱码等）。
-
----
-
-## 十、已知限制
-
-- 单机桌面程序，无服务端；数据库由一台机器承载，其他人通过局域网连接
-- 联调覆盖双客户端争抢同一个号及收费和退号交叉。高并发负载测试暂未纳入
-- 无患者自助端、无在线支付、无电子病历、无药品库存（刻意排除，见需求一页纸）
-- 挂号量可按医生细分。日结按收款、退款各自发生时间统计，科室收入报表统计历史收款总额
-- 查询结果按上限截断，没有分页
-- 复杂查询清单尚未单独整理到 `sql/99_query.sql`（当前复杂查询分散在各 DAO 与 `StatsDao` 中，报告需用时再汇总）
-
----
-
-## 十一、环境备注
-
-- 数据库：`192.168.98.129:7654`（VMware 中的 openEuler + openGauss），库 `hospital`
-- 库属性：`ENCODING=UTF8`、`LC_COLLATE=C`、`DBCOMPATIBILITY=A`
-- 连接用户：`test_user`（非超管，有 CREATEDB 权限，可建库建表）
-- 打包：IDEA `Artifacts` 导出可运行 jar 时，**必须把 `lib/` 下两个 jar 一起打进去**，否则运行报 `NoClassDefFoundError`
+**项目边界**：桌面客户端直连数据库，无独立应用服务器。患者查询上限 200 条，挂号单查询上限 500 条，暂不分页。不提供患者自助端、在线支付、电子病历或药品库存管理。仅用于课程演示和模拟数据，不用于真实医疗服务。

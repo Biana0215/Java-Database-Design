@@ -17,6 +17,7 @@ import hospital.service.SlotService;
 import hospital.ui.Session;
 import hospital.ui.common.DateSpinner;
 import hospital.ui.common.TableUtil;
+import hospital.ui.common.UiTheme;
 import hospital.ui.common.UiUtil;
 
 import javax.swing.BorderFactory;
@@ -56,14 +57,13 @@ public class RegisterPanel extends JPanel {
     private static final String[] REG_COLUMNS = {"挂号单号", "患者", "医生", "就诊日期", "时段",
             "挂号费", "状态", "挂号时间"};
     private static final String[] PERIODS = {"上午", "下午"};
-    private static final String[] REG_STATUS = {"全部", "已挂号", "已就诊", "已退号"};
+    private static final String[] REG_STATUS = {"全部状态", "已挂号", "已就诊", "已退号"};
     private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
     private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
-    private static final String ALL = "全部";
     private static final String STATUS_STOPPED = "停诊";
 
-    private static final int COMBO_WIDTH = 150;
-    private static final int COMBO_HEIGHT = 28;
+    private static final int COMBO_WIDTH = 112;
+    private static final int COMBO_HEIGHT = 34;
 
     private final PatientService patientService = new PatientService();
     private final DeptService deptService = new DeptService();
@@ -95,7 +95,7 @@ public class RegisterPanel extends JPanel {
     private final List<Registration> regRows = new ArrayList<>();
 
     private Patient currentPatient;
-    private final JCheckBox queryCurrentPatient = new JCheckBox("只查上方选中的患者");
+    private final JCheckBox queryCurrentPatient = new JCheckBox("仅当前患者");
     private BigDecimal currentFee;
 
     private boolean fillingDept;
@@ -105,9 +105,19 @@ public class RegisterPanel extends JPanel {
         setLayout(new BorderLayout());
         setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
 
-        JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, buildTopArea(), buildBottomArea());
-        splitPane.setResizeWeight(0.6);
-        splitPane.setDividerLocation(0.6);
+        JComponent top = buildTopArea();
+        JComponent bottom = buildBottomArea();
+        top.setMinimumSize(new Dimension(0, 238));
+        bottom.setMinimumSize(new Dimension(0, 142));
+        JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, top, bottom) {
+            @Override public void doLayout() {
+                if (getHeight() > 0 && getDividerLocation() < 0) {
+                    setDividerLocation(Math.max(255, getHeight()*54/100));
+                }
+                super.doLayout();
+            }
+        };
+        splitPane.setResizeWeight(0.54);
         splitPane.setDividerSize(6);
         splitPane.setContinuousLayout(true);
         splitPane.setBorder(BorderFactory.createEmptyBorder());
@@ -136,14 +146,14 @@ public class RegisterPanel extends JPanel {
         panel.add(conditions, BorderLayout.NORTH);
 
         JScrollPane patientScroll = new JScrollPane(patientTable);
-        patientScroll.setBorder(BorderFactory.createTitledBorder("患者查询结果（选中一行即确定当前患者）"));
+        patientScroll.setBorder(UiTheme.tableTitle("患者查询结果（选中一行即确定当前患者）"));
         patientScroll.setPreferredSize(new Dimension(0, 120));
         panel.add(patientScroll, BorderLayout.CENTER);
         return panel;
     }
 
     private JPanel buildPatientRow() {
-        JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
+        JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 2));
         row.add(new JLabel("患者："));
         row.add(patientKeywordField);
         JButton searchButton = new JButton("查询");
@@ -155,9 +165,9 @@ public class RegisterPanel extends JPanel {
     }
 
     private JPanel buildSlotRow() {
-        JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
+        JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 2));
         deptCombo.setPreferredSize(new Dimension(COMBO_WIDTH, COMBO_HEIGHT));
-        doctorCombo.setPreferredSize(new Dimension(COMBO_WIDTH, COMBO_HEIGHT));
+        doctorCombo.setPreferredSize(new Dimension(170, COMBO_HEIGHT));
         periodCombo.setPreferredSize(new Dimension(80, COMBO_HEIGHT));
         slotCombo.setPreferredSize(new Dimension(110, COMBO_HEIGHT));
         row.add(new JLabel("科室："));
@@ -168,34 +178,35 @@ public class RegisterPanel extends JPanel {
         row.add(dateSpinner);
         row.add(new JLabel("时段："));
         row.add(periodCombo);
-        row.add(new JLabel("号源："));
-        row.add(slotCombo);
-        row.add(remainLabel);
         return row;
     }
 
     private JPanel buildFeeRow() {
-        JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
+        JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 2));
         feeField.setEditable(false);
         feeField.setFocusable(false);
         feeField.setPreferredSize(new Dimension(90, COMBO_HEIGHT));
+        row.add(new JLabel("号源："));
+        row.add(slotCombo);
         row.add(new JLabel("挂号费（元）："));
         row.add(feeField);
         row.add(registerButton);
+        remainLabel.setForeground(UiTheme.PRIMARY);
+        row.add(remainLabel);
         return row;
     }
 
     /** 下半部：挂号单查询条件 + 结果表。 */
     private JComponent buildBottomArea() {
         JPanel panel = new JPanel(new BorderLayout(0, 4));
-        JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
-        queryDoctorCombo.setPreferredSize(new Dimension(COMBO_WIDTH, COMBO_HEIGHT));
-        queryStatusCombo.setPreferredSize(new Dimension(100, COMBO_HEIGHT));
-        bar.add(new JLabel("日期："));
+        JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 2));
+        queryDoctorCombo.setPreferredSize(new Dimension(102, COMBO_HEIGHT));
+        queryStatusCombo.setPreferredSize(new Dimension(98, COMBO_HEIGHT));
+        bar.add(new JLabel("挂号日期"));
         bar.add(queryDateSpinner);
-        bar.add(new JLabel("医生："));
+        queryDoctorCombo.setToolTipText("医生");
         bar.add(queryDoctorCombo);
-        bar.add(new JLabel("状态："));
+        queryStatusCombo.setToolTipText("挂号状态");
         bar.add(queryStatusCombo);
         bar.add(queryCurrentPatient);
         JButton queryButton = new JButton("查询");
@@ -206,8 +217,10 @@ public class RegisterPanel extends JPanel {
         bar.add(detailButton);
         panel.add(bar, BorderLayout.NORTH);
 
+        int[] widths = {78,80,80,125,60,72,85,180};
+        for (int i=0; i<widths.length; i++) regTable.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
         JScrollPane scrollPane = new JScrollPane(regTable);
-        scrollPane.setBorder(BorderFactory.createTitledBorder("挂号单列表"));
+        scrollPane.setBorder(UiTheme.tableTitle("挂号单列表"));
         panel.add(scrollPane, BorderLayout.CENTER);
         return panel;
     }
@@ -300,7 +313,7 @@ public class RegisterPanel extends JPanel {
     private void loadQueryDoctors() {
         try {
             queryDoctorCombo.removeAllItems();
-            queryDoctorCombo.addItem(new DoctorItem(-1, ALL, null));
+            queryDoctorCombo.addItem(new DoctorItem(-1, "全部医生", null));
             for (Doctor doctor : doctorService.listAll()) {
                 String label = value(doctor.getDoctorName()) + "（" + value(doctor.getTitle()) + "）";
                 queryDoctorCombo.addItem(new DoctorItem(doctor.getDoctorId(), label, doctor.getRegFee()));
@@ -359,6 +372,7 @@ public class RegisterPanel extends JPanel {
 
     /** 按科室 + 医生 + 日期 + 时段定位排班，再取该排班的可挂号源。 */
     private void reloadSlots() {
+        registerButton.setEnabled(false);
         slotCombo.removeAllItems();
         remainLabel.setText("剩余 —");
         int deptId = selectedDeptId();
@@ -395,6 +409,7 @@ public class RegisterPanel extends JPanel {
             if (slots.isEmpty()) {
                 slotCombo.setSelectedIndex(-1);
             }
+            registerButton.setEnabled(!slots.isEmpty());
             remainLabel.setText("剩余 " + slots.size() + " 个");
         } catch (Exception e) {
             UiUtil.showException(this, e);
@@ -527,7 +542,7 @@ public class RegisterPanel extends JPanel {
             }
             Integer patientId = queryCurrentPatient.isSelected() ? currentPatient.getPatientId() : null;
             List<Registration> list = registrationService.search(patientId,
-                    queryDateSpinner.getLocalDate(), doctorId, ALL.equals(status) ? null : status);
+                    queryDateSpinner.getLocalDate(), doctorId, queryStatusCombo.getSelectedIndex() == 0 ? null : status);
             regRows.clear();
             List<Object[]> data = new ArrayList<>();
             for (Registration registration : list) {

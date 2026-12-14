@@ -15,7 +15,7 @@ public class DateSpinner extends JSpinner {
 
     private static final String PATTERN = "yyyy-MM-dd";
     private static final int WIDTH = 120;
-    private static final int HEIGHT = 26;
+    private static final int HEIGHT = 34;
 
     public DateSpinner() {
         this(LocalDate.now());

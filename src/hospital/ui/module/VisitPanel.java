@@ -6,6 +6,7 @@ import hospital.service.RegistrationService;
 import hospital.ui.Session;
 import hospital.ui.common.DateSpinner;
 import hospital.ui.common.TableUtil;
+import hospital.ui.common.UiTheme;
 import hospital.ui.common.UiUtil;
 
 import javax.swing.BorderFactory;
@@ -77,7 +78,7 @@ public class VisitPanel extends JPanel {
 
     private JScrollPane buildTableArea() {
         JScrollPane scrollPane = new JScrollPane(table);
-        scrollPane.setBorder(BorderFactory.createTitledBorder("门诊挂号单（仅“已挂号”可确认就诊）"));
+        scrollPane.setBorder(UiTheme.tableTitle("门诊挂号单（仅“已挂号”可确认就诊）"));
         return scrollPane;
     }
 

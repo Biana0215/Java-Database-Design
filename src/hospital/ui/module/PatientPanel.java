@@ -3,6 +3,7 @@ package hospital.ui.module;
 import hospital.entity.Patient;
 import hospital.service.PatientService;
 import hospital.ui.common.TableUtil;
+import hospital.ui.common.UiTheme;
 import hospital.ui.common.UiUtil;
 import hospital.ui.module.dialog.PatientEditDialog;
 
@@ -63,21 +64,21 @@ public class PatientPanel extends JPanel {
 
     private JPanel buildQueryBar() {
         JPanel bar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
-        bar.add(new JLabel("关键词："));
+        keywordField.putClientProperty("JTextField.placeholderText", "姓名、证件号或电话");
+        keywordField.setColumns(20);
         keywordField.setToolTipText("姓名 / 证件号 / 电话");
         bar.add(keywordField);
         JButton queryButton = new JButton("查询");
         queryButton.addActionListener(e -> reload());
         bar.add(queryButton);
-        JButton topAddButton = new JButton("新增");
-        topAddButton.addActionListener(e -> openEditor(null));
-        bar.add(topAddButton);
         return bar;
     }
 
     private JScrollPane buildTableArea() {
+        int[] widths = {55, 82, 54, 105, 128, 123, 147, 158};
+        for (int i=0; i<widths.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
         tableScroll = new JScrollPane(table);
-        tableScroll.setBorder(BorderFactory.createTitledBorder("患者档案（共 0 条）"));
+        tableScroll.setBorder(UiTheme.tableTitle("患者档案（共 0 条）"));
         return tableScroll;
     }
 
@@ -171,7 +172,7 @@ public class PatientPanel extends JPanel {
 
     private void setTableTitle(String title) {
         if (tableScroll != null) {
-            tableScroll.setBorder(BorderFactory.createTitledBorder(title));
+            tableScroll.setBorder(UiTheme.tableTitle(title));
         }
     }
 

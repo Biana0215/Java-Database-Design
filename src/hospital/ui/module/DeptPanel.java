@@ -3,6 +3,7 @@ package hospital.ui.module;
 import hospital.entity.Dept;
 import hospital.service.DeptService;
 import hospital.ui.common.TableUtil;
+import hospital.ui.common.UiTheme;
 import hospital.ui.common.UiUtil;
 
 import javax.swing.BorderFactory;
@@ -67,7 +68,7 @@ public class DeptPanel extends JPanel {
 
     private JScrollPane buildTableArea() {
         JScrollPane scrollPane = new JScrollPane(table);
-        scrollPane.setBorder(BorderFactory.createTitledBorder("科室列表"));
+        scrollPane.setBorder(UiTheme.tableTitle("科室列表"));
         return scrollPane;
     }
 

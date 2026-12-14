@@ -6,6 +6,7 @@ import hospital.entity.stat.RateStat;
 import hospital.service.StatsService;
 import hospital.ui.common.DateSpinner;
 import hospital.ui.common.TableUtil;
+import hospital.ui.common.UiTheme;
 import hospital.ui.common.UiUtil;
 
 import javax.swing.BorderFactory;
@@ -103,7 +104,7 @@ public class StatPanel extends JPanel {
 
     private JScrollPane wrap(JTable table, String title) {
         JScrollPane scrollPane = new JScrollPane(table);
-        scrollPane.setBorder(BorderFactory.createTitledBorder(title));
+        scrollPane.setBorder(UiTheme.tableTitle(title));
         return scrollPane;
     }
 

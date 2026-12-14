@@ -2,222 +2,116 @@ package hospital.ui;
 
 import hospital.entity.SysUser;
 import hospital.service.SysUserService;
+import hospital.ui.common.CampusArt;
+import hospital.ui.common.Glyph;
 import hospital.ui.common.UiTheme;
 import hospital.ui.common.UiUtil;
 
-import javax.swing.Box;
-import javax.swing.BoxLayout;
-import javax.swing.BorderFactory;
-import javax.swing.JButton;
-import javax.swing.JComponent;
-import javax.swing.JFrame;
-import javax.swing.JLabel;
-import javax.swing.JPanel;
-import javax.swing.JPasswordField;
-import javax.swing.JTextField;
-import javax.swing.SwingWorker;
-import java.awt.BorderLayout;
-import java.awt.Color;
-import java.awt.Component;
-import java.awt.Cursor;
-import java.awt.Dimension;
-import java.awt.FlowLayout;
-import java.awt.Font;
-import java.awt.GradientPaint;
-import java.awt.Graphics;
-import java.awt.Graphics2D;
-import java.awt.GridBagConstraints;
-import java.awt.GridBagLayout;
-import java.awt.Insets;
-import java.awt.RenderingHints;
+import javax.swing.*;
+import java.awt.*;
 import java.util.concurrent.ExecutionException;
 
-/**
- * 登录窗口：左侧品牌区 + 右侧表单区的卡片式登录页。
- */
 public class LoginFrame extends JFrame {
-
-    private static final int BRAND_WIDTH = 300;
-    private static final int FIELD_WIDTH = 300;
-    private static final int FIELD_HEIGHT = 32;
-    private static final int BUTTON_HEIGHT = 40;
-
     private final SysUserService userService = new SysUserService();
-
     private final JTextField usernameField = new JTextField(16);
     private final JPasswordField passwordField = new JPasswordField(16);
     private final JButton loginButton = new JButton("登录");
     private final JButton registerButton = new JButton("注册账号");
-    private final JButton exitButton = new JButton("退出");
-
-    // 防止登录过程中重复点击
     private boolean loggingIn;
 
     public LoginFrame() {
-        super("医院挂号系统 - 登录");
-        initUi();
-    }
-
-    private void initUi() {
+        super("医院挂号系统 · 登录");
         setDefaultCloseOperation(EXIT_ON_CLOSE);
-
-        JPanel root = new JPanel(new BorderLayout());
-        root.setBackground(UiTheme.SURFACE);
-        root.add(buildBrandPanel(), BorderLayout.WEST);
-        root.add(buildFormArea(), BorderLayout.CENTER);
+        JPanel root = new JPanel(new GridLayout(1, 2));
+        root.add(brand());
+        root.add(form());
         setContentPane(root);
-
-        // 回车即登录：默认按钮 + 两个输入框各自绑定
         getRootPane().setDefaultButton(loginButton);
         loginButton.addActionListener(e -> doLogin());
         registerButton.addActionListener(e -> AccountDialog.register(this, name -> {
             usernameField.setText(name);
             passwordField.setText("");
         }));
-        exitButton.addActionListener(e -> System.exit(0));
         usernameField.addActionListener(e -> doLogin());
         passwordField.addActionListener(e -> doLogin());
-
-        setSize(720, 420);
+        pack();
         setResizable(false);
         setLocationRelativeTo(null);
     }
 
-    /**
-     * 左侧品牌区：主色渐变底 + 系统名 + 一行业务说明。
-     */
-    private JPanel buildBrandPanel() {
-        JPanel brand = new BrandPanel();
-        brand.setLayout(new GridBagLayout());
-        brand.setPreferredSize(new Dimension(BRAND_WIDTH, 0));
-        brand.setBorder(BorderFactory.createEmptyBorder(0, 40, 0, 24));
-
-        JPanel stack = new JPanel();
-        stack.setOpaque(false);
-        stack.setLayout(new BoxLayout(stack, BoxLayout.Y_AXIS));
-
-        LogoMark logo = new LogoMark();
-        logo.setAlignmentX(Component.LEFT_ALIGNMENT);
-        stack.add(logo);
-        stack.add(Box.createVerticalStrut(22));
-
-        JLabel title = new JLabel("医院挂号系统");
-        title.setFont(UiTheme.titleFont(24, true));
-        title.setForeground(Color.WHITE);
-        title.setAlignmentX(Component.LEFT_ALIGNMENT);
-        stack.add(title);
-        stack.add(Box.createVerticalStrut(10));
-
-        JLabel subtitle = new JLabel("门诊挂号 · 收费 · 统计");
-        subtitle.setFont(UiTheme.font(Font.PLAIN, 13));
-        subtitle.setForeground(new Color(255, 255, 255, 205));
-        subtitle.setAlignmentX(Component.LEFT_ALIGNMENT);
-        stack.add(subtitle);
-
-        // 单组件 + 零权重，GridBagLayout 会把它整体居中
-        brand.add(stack);
-        return brand;
+    private JPanel brand() {
+        JPanel panel = new JPanel(new GridBagLayout()) {
+            @Override protected void paintComponent(Graphics graphics) {
+                super.paintComponent(graphics);
+                Graphics2D g = (Graphics2D) graphics.create();
+                g.setPaint(new GradientPaint(0,0,UiTheme.NAV,getWidth()/2f,getHeight(),new Color(0x147B79)));
+                g.fillRect(0,0,getWidth(),getHeight());
+                CampusArt.paint(g,getWidth(),getHeight(),Math.min(getWidth(),(int)((getHeight()-190)/0.68)));
+                g.dispose();
+            }
+        };
+        panel.setPreferredSize(new Dimension(448,540));
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridx=0; c.weightx=1; c.anchor=GridBagConstraints.NORTHWEST;
+        c.insets=new Insets(39,42,0,0);
+        JLabel mark = text("门诊工作站",16,true,Color.WHITE);
+        mark.setIcon(new Glyph("标志",34)); mark.setIconTextGap(12);mark.setForeground(UiTheme.MINT);
+        panel.add(mark,c);
+        c.insets=new Insets(54,42,0,0);
+        panel.add(text("医院挂号系统",34,true,Color.WHITE),c);
+        c.insets=new Insets(10,43,0,0); c.weighty=1;
+        panel.add(text("挂号预约   /   收费结算   /   门诊就诊",15,false,new Color(0xB6DCDB)),c);
+        return panel;
     }
 
-    /**
-     * 右侧表单区：标题、账号、密码、登录按钮与自助注册入口。
-     */
-    private JPanel buildFormArea() {
-        exitButton.setFont(UiTheme.font(Font.PLAIN, 13));
-        exitButton.setForeground(UiTheme.TEXT_MUTED);
-        exitButton.setContentAreaFilled(false);
-        exitButton.setBorder(BorderFactory.createEmptyBorder(2, 10, 2, 10));
-        exitButton.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-
-        JPanel topBar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
-        topBar.setBackground(UiTheme.SURFACE);
-        topBar.setBorder(BorderFactory.createEmptyBorder(14, 0, 0, 12));
-        topBar.add(exitButton);
-
-        JPanel area = new JPanel(new BorderLayout());
-        area.setBackground(UiTheme.SURFACE);
-        area.add(topBar, BorderLayout.NORTH);
-
-        JPanel form = new JPanel(new GridBagLayout());
-        form.setOpaque(false);
-
-        GridBagConstraints gbc = new GridBagConstraints();
-        gbc.gridx = 0;
-        gbc.weightx = 1;
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.anchor = GridBagConstraints.LINE_START;
-
-        gbc.gridy = 0;
-        gbc.insets = new Insets(0, 0, 6, 0);
-        JLabel title = new JLabel("账号登录");
-        title.setFont(UiTheme.titleFont(20, true));
-        title.setForeground(UiTheme.TEXT_PRIMARY);
-        form.add(title, gbc);
-
-        gbc.gridy = 1;
-        gbc.insets = new Insets(0, 0, 24, 0);
-        JLabel subtitle = new JLabel("请使用已启用的院内账号登录");
-        subtitle.setFont(UiTheme.font(Font.PLAIN, 12));
-        subtitle.setForeground(UiTheme.TEXT_MUTED);
-        form.add(subtitle, gbc);
-
-        usernameField.setPreferredSize(new Dimension(FIELD_WIDTH, FIELD_HEIGHT));
-        passwordField.setPreferredSize(new Dimension(FIELD_WIDTH, FIELD_HEIGHT));
-        usernameField.setFont(UiTheme.font(Font.PLAIN, 14));
-        passwordField.setFont(UiTheme.font(Font.PLAIN, 14));
-
-        gbc.gridy = 2;
-        gbc.insets = new Insets(0, 0, 6, 0);
-        form.add(fieldLabel("用户名"), gbc);
-
-        gbc.gridy = 3;
-        gbc.insets = new Insets(0, 0, 14, 0);
-        form.add(usernameField, gbc);
-
-        gbc.gridy = 4;
-        gbc.insets = new Insets(0, 0, 6, 0);
-        form.add(fieldLabel("密　码"), gbc);
-
-        gbc.gridy = 5;
-        gbc.insets = new Insets(0, 0, 22, 0);
-        form.add(passwordField, gbc);
-
-        // 登录按钮同时是默认按钮，FlatLaf 会用 UiTheme 里的主色绘制
-        loginButton.setFont(UiTheme.titleFont(15, true));
+    private JPanel form() {
+        JPanel page = new JPanel(new GridBagLayout());
+        JPanel body = new JPanel(new GridBagLayout());
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridx=0; c.fill=GridBagConstraints.HORIZONTAL; c.weightx=1;
+        body.add(text("欢迎登录",28,true,UiTheme.TEXT_PRIMARY),c);
+        c.insets=new Insets(8,0,30,0);
+        body.add(text("请使用已启用的院内账号登录",14,false,UiTheme.TEXT_MUTED),c);
+        usernameField.putClientProperty("JTextField.placeholderText", "请输入用户名");
+        passwordField.putClientProperty("JTextField.placeholderText", "请输入密码");
+        for(JTextField input : new JTextField[]{usernameField,passwordField}) {
+            boolean password = input == passwordField;
+            c.insets=new Insets(0,0,7,0);
+            JLabel label=text(password ? "密码" : "用户名",14,true,UiTheme.TEXT_PRIMARY);
+            label.setLabelFor(input);
+            body.add(label,c);
+            c.insets=new Insets(0,0,password ? 27 : 20,0);
+            input.putClientProperty("FlatLaf.style", "arc: 16; borderColor: #CCDADD; focusedBorderColor: #007D75");
+            input.setPreferredSize(new Dimension(316,46));
+            input.putClientProperty("JTextField.leadingIcon",new Glyph(password ? "修改密码" : "用户名",18));
+            body.add(input,c);
+        }
+        c.insets=new Insets(0,0,18,0);
+        loginButton.setFont(UiTheme.titleFont(16,true));
+        loginButton.putClientProperty("FlatLaf.style", "arc: 18; borderWidth: 0; focusWidth: 0; hoverBackground: #006E67");
         loginButton.setBackground(UiTheme.PRIMARY);
         loginButton.setForeground(Color.WHITE);
-        loginButton.setPreferredSize(new Dimension(FIELD_WIDTH, BUTTON_HEIGHT));
+        loginButton.setPreferredSize(new Dimension(316,46));
         loginButton.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        gbc.gridy = 6;
-        gbc.insets = new Insets(0, 0, 14, 0);
-        form.add(loginButton, gbc);
-
-        gbc.gridy = 7;
-        gbc.insets = new Insets(0, 0, 0, 0);
-        JPanel register = new JPanel(new FlowLayout(FlowLayout.CENTER, 4, 0));
-        register.setOpaque(false);
-        JLabel hint = new JLabel("还没有账号？");
-        hint.setForeground(UiTheme.TEXT_MUTED);
-        register.add(hint);
+        body.add(loginButton,c);
+        JPanel footer = new JPanel(new FlowLayout(FlowLayout.CENTER,4,0));
+        footer.add(text("还没有账号？",13,false,UiTheme.TEXT_MUTED));
         registerButton.setForeground(UiTheme.PRIMARY);
+        registerButton.setFont(UiTheme.titleFont(13,true));
         registerButton.setContentAreaFilled(false);
-        registerButton.setBorder(BorderFactory.createEmptyBorder(3, 4, 3, 4));
+        registerButton.setBorder(BorderFactory.createEmptyBorder(4,4,4,4));
         registerButton.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        register.add(registerButton);
-        form.add(register, gbc);
-
-        JPanel center = new JPanel(new GridBagLayout());
-        center.setBackground(UiTheme.SURFACE);
-        center.add(form);
-        area.add(center, BorderLayout.CENTER);
-        return area;
+        footer.add(registerButton);
+        c.insets=new Insets(0,0,0,0);
+        body.add(footer,c);
+        page.add(body);
+        return page;
     }
 
-    private JLabel fieldLabel(String text) {
-        JLabel label = new JLabel(text);
-        label.setFont(UiTheme.font(Font.PLAIN, 13));
-        label.setForeground(UiTheme.TEXT_MUTED);
-        label.setBorder(BorderFactory.createEmptyBorder(0, 2, 0, 0));
+    private static JLabel text(String text,int size,boolean bold,Color color) {
+        JLabel label=new JLabel(text);
+        label.setFont(UiTheme.titleFont(size,bold));
+        label.setForeground(color);
         return label;
     }
 
@@ -291,60 +185,7 @@ public class LoginFrame extends JFrame {
         loginButton.setText(busy ? "登录中…" : "登录");
         loginButton.setEnabled(!busy);
         registerButton.setEnabled(!busy);
-        exitButton.setEnabled(!busy);
         usernameField.setEnabled(!busy);
         passwordField.setEnabled(!busy);
-    }
-
-    /**
-     * 左侧品牌底：主色渐变 + 两枚淡白装饰圆。
-     */
-    private static final class BrandPanel extends JPanel {
-
-        private BrandPanel() {
-            setOpaque(false);
-        }
-
-        @Override
-        protected void paintComponent(Graphics g) {
-            Graphics2D g2 = (Graphics2D) g.create();
-            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            int w = getWidth();
-            int h = getHeight();
-            g2.setPaint(new GradientPaint(0, 0, UiTheme.PRIMARY_DARK, w, h, UiTheme.PRIMARY));
-            g2.fillRect(0, 0, w, h);
-            g2.setColor(new Color(255, 255, 255, 26));
-            g2.fillOval(w - 130, -80, 240, 240);
-            g2.setColor(new Color(255, 255, 255, 16));
-            g2.fillOval(-100, h - 130, 250, 250);
-            g2.dispose();
-            super.paintComponent(g);
-        }
-    }
-
-    /**
-     * 品牌标识：白色圆角方块 + 主色医疗十字，纯绘制，不引入图片资源。
-     */
-    private static final class LogoMark extends JComponent {
-
-        private static final int SIZE = 46;
-
-        private LogoMark() {
-            setOpaque(false);
-            setPreferredSize(new Dimension(SIZE, SIZE));
-            setMinimumSize(new Dimension(SIZE, SIZE));
-        }
-
-        @Override
-        protected void paintComponent(Graphics g) {
-            Graphics2D g2 = (Graphics2D) g.create();
-            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g2.setColor(Color.WHITE);
-            g2.fillRoundRect(0, 0, SIZE, SIZE, 14, 14);
-            g2.setColor(UiTheme.PRIMARY);
-            g2.fillRoundRect(SIZE / 2 - 3, 11, 6, SIZE - 22, 4, 4);
-            g2.fillRoundRect(11, SIZE / 2 - 3, SIZE - 22, 6, 4, 4);
-            g2.dispose();
-        }
     }
 }

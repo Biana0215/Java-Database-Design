@@ -1,14 +1,13 @@
 package hospital.ui.module;
 
-import hospital.entity.Charge;
 import hospital.entity.Registration;
 import hospital.entity.SysUser;
-import hospital.service.BusinessException;
 import hospital.service.ChargeService;
 import hospital.service.RegistrationService;
 import hospital.ui.Session;
 import hospital.ui.common.DateSpinner;
 import hospital.ui.common.TableUtil;
+import hospital.ui.common.UiTheme;
 import hospital.ui.common.UiUtil;
 
 import javax.swing.BorderFactory;
@@ -44,7 +43,6 @@ public class ChargePanel extends JPanel {
     private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
     private static final String ALL = "全部";
     private static final String NOT_CHARGED = "未收费";
-    private static final String UNCHARGED_HINT = "尚未收费";
 
     private final RegistrationService registrationService = new RegistrationService();
     private final ChargeService chargeService = new ChargeService();
@@ -85,7 +83,7 @@ public class ChargePanel extends JPanel {
 
     private JScrollPane buildTableArea() {
         JScrollPane scrollPane = new JScrollPane(table);
-        scrollPane.setBorder(BorderFactory.createTitledBorder("挂号单与收费状态"));
+        scrollPane.setBorder(UiTheme.tableTitle("挂号单与收费状态"));
         return scrollPane;
     }
 
@@ -128,7 +126,8 @@ public class ChargePanel extends JPanel {
             chargeStatuses.clear();
             List<Object[]> data = new ArrayList<>();
             for (Registration registration : list) {
-                String chargeStatus = chargeStatusOf(registration.getRegId());
+                String chargeStatus = registration.getChargeStatus() == null
+                        ? NOT_CHARGED : registration.getChargeStatus();
                 rows.add(registration);
                 chargeStatuses.add(chargeStatus);
                 data.add(new Object[]{
@@ -147,22 +146,6 @@ public class ChargePanel extends JPanel {
             UiUtil.showException(this, e);
         }
         chargeButton.setEnabled(selectedRegistration() != null);
-    }
-
-    /**
-     * 逐行取收费状态：服务在“尚未收费”时抛业务异常，据此显示“未收费”；
-     * 其它业务异常（如查库失败）继续上抛，由 reload 统一提示，不吞异常。
-     */
-    private String chargeStatusOf(int regId) {
-        try {
-            Charge charge = chargeService.getByRegId(regId);
-            return value(charge.getStatus());
-        } catch (BusinessException e) {
-            if (e.getMessage() != null && e.getMessage().contains(UNCHARGED_HINT)) {
-                return NOT_CHARGED;
-            }
-            throw e;
-        }
     }
 
     private void doCharge() {

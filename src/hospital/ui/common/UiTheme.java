@@ -1,10 +1,18 @@
 package hospital.ui.common;
 
-import javax.swing.BorderFactory;
-import javax.swing.UIManager;
+import javax.swing.*;
 import javax.swing.plaf.ColorUIResource;
 import javax.swing.plaf.FontUIResource;
+import java.awt.BorderLayout;
 import java.awt.Color;
+import java.awt.Cursor;
+import java.awt.Component;
+import java.awt.Container;
+import java.awt.Dimension;
+import java.awt.FlowLayout;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
 import java.awt.Font;
 import java.awt.GraphicsEnvironment;
 import java.awt.Insets;
@@ -21,42 +29,49 @@ import java.util.Set;
  */
 public final class UiTheme {
 
+    public static final Color NAV = new Color(0x102F3B);
+    public static final Color NAV_TEXT = new Color(0xDAE9EE);
+    public static final Color NAV_MUTED = new Color(0x91AFBB);
+    public static final Color MINT = new Color(0x70E1C6);
+    public static final Color BLUE = new Color(0x4178CA);
+    public static final Color VIOLET = new Color(0x7861B6);
+
     // ===== 主色与语义色 =====
-    /** 医疗蓝，主色。 */
-    public static final Color PRIMARY = new Color(0x1E6FD9);
+    /** 松石青，主色。 */
+    public static final Color PRIMARY = new Color(0x007D75);
     /** 主色深色，用于顶部栏与渐变起点。 */
-    public static final Color PRIMARY_DARK = new Color(0x1552A8);
+    public static final Color PRIMARY_DARK = new Color(0x075B59);
     /** 主色浅底，用于菜单选中项。 */
-    public static final Color PRIMARY_SOFT = new Color(0xE8F1FD);
+    public static final Color PRIMARY_SOFT = new Color(0xE0F5F0);
     /** 成功。 */
-    public static final Color SUCCESS = new Color(0x15803D);
+    public static final Color SUCCESS = new Color(0x087D63);
     /** 警告。 */
-    public static final Color WARNING = new Color(0xB45309);
+    public static final Color WARNING = new Color(0xA9640B);
     /** 危险。 */
-    public static final Color DANGER = new Color(0xB91C1C);
+    public static final Color DANGER = new Color(0xBE4554);
     /** 次要文字灰。 */
-    public static final Color TEXT_MUTED = new Color(0x6B7280);
+    public static final Color TEXT_MUTED = new Color(0x607587);
     /** 主要文字色。 */
-    public static final Color TEXT_PRIMARY = new Color(0x1F2733);
+    public static final Color TEXT_PRIMARY = new Color(0x182F40);
 
     // ===== 背景与分隔 =====
     /** 窗口背景。 */
-    public static final Color BACKGROUND = new Color(0xF5F7FA);
+    public static final Color BACKGROUND = new Color(0xF2F6F8);
     /** 卡片/表格白底。 */
     public static final Color SURFACE = Color.WHITE;
     /** 分隔线。 */
-    public static final Color DIVIDER = new Color(0xE5E9F0);
+    public static final Color DIVIDER = new Color(0xE1E9ED);
     /** 表格斑马纹。 */
-    public static final Color ZEBRA = new Color(0xF7F9FC);
+    public static final Color ZEBRA = new Color(0xFAFCFD);
     /** 表头浅灰底。 */
-    public static final Color TABLE_HEADER_BG = new Color(0xEEF2F7);
+    public static final Color TABLE_HEADER_BG = new Color(0xF2F7F8);
 
     private static final String FONT_FAMILY = "微软雅黑";
     private static final String FONT_FAMILY_ALT = "Microsoft YaHei";
     private static final int FONT_SIZE = 14;
-    private static final int ARC = 8;
-    private static final int ROW_HEIGHT = 30;
-    private static final int HEADER_HEIGHT = 34;
+    private static final int ARC = 12;
+    public static final int ROW_HEIGHT = 42;
+    public static final int HEADER_HEIGHT = 38;
 
     /** 字体族只探测一次。 */
     private static String fontFamily;
@@ -69,6 +84,18 @@ public final class UiTheme {
      */
     public static void apply() {
         applyGlobalFont();
+        UIManager.put("Label.foreground", color(TEXT_PRIMARY));
+        UIManager.put("Button.foreground", color(TEXT_PRIMARY));
+        UIManager.put("Button.background", color(SURFACE));
+        UIManager.put("Button.borderColor", color(new Color(0xD3DEE3)));
+        UIManager.put("Button.hoverBorderColor", color(PRIMARY));
+        UIManager.put("Button.hoverBackground", color(PRIMARY_SOFT));
+        UIManager.put("Button.minimumWidth", 64);
+        UIManager.put("Component.minimumHeight", 32);
+        UIManager.put("PasswordField.showRevealButton", true);
+        UIManager.put("TabbedPane.underlineColor", color(PRIMARY));
+        UIManager.put("TabbedPane.selectedBackground", color(PRIMARY_SOFT));
+        UIManager.put("Viewport.background", color(SURFACE));
 
         // ---- 圆角与焦点 ----
         UIManager.put("Component.arc", ARC);
@@ -85,12 +112,12 @@ public final class UiTheme {
         UIManager.put("Component.focusColor", color(PRIMARY_SOFT));
 
         // ---- 按钮：默认高约 34px ----
-        UIManager.put("Button.margin", new Insets(7, 16, 7, 16));
+        UIManager.put("Button.margin", new Insets(6, 13, 6, 13));
         UIManager.put("Button.default.background", color(PRIMARY));
         UIManager.put("Button.default.foreground", color(Color.WHITE));
         UIManager.put("Button.default.focusColor", color(PRIMARY_DARK));
         UIManager.put("Button.default.borderColor", color(PRIMARY_DARK));
-        UIManager.put("Button.default.hoverBackground", color(new Color(0x1A64C4)));
+        UIManager.put("Button.default.hoverBackground", color(new Color(0x006D66)));
 
         // ---- 输入框：默认高约 32px ----
         UIManager.put("TextField.margin", new Insets(6, 10, 6, 10));
@@ -125,7 +152,7 @@ public final class UiTheme {
                 BorderFactory.createLineBorder(DIVIDER, 1, true));
 
         // ---- 面板与弹窗 ----
-        UIManager.put("Panel.background", color(BACKGROUND));
+        UIManager.put("Panel.background", color(SURFACE));
         UIManager.put("OptionPane.background", color(SURFACE));
         UIManager.put("OptionPane.messageFont", font(Font.PLAIN, FONT_SIZE));
         UIManager.put("OptionPane.buttonFont", font(Font.PLAIN, FONT_SIZE));
@@ -138,6 +165,96 @@ public final class UiTheme {
         UIManager.put("ScrollPane.border", BorderFactory.createEmptyBorder());
         UIManager.put("SplitPane.dividerSize", 1);
         UIManager.put("SplitPane.background", color(DIVIDER));
+    }
+
+    /** 带轻边线的白色工作区。 */
+    public static JPanel card(int padding) {
+        JPanel panel = new JPanel(new BorderLayout(0,8)) {
+            @Override protected void paintComponent(Graphics graphics) {
+                Graphics2D g = (Graphics2D)graphics.create();
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g.setColor(SURFACE);
+                g.fillRoundRect(0,0,getWidth()-1,getHeight()-1,24,24);
+                g.setColor(DIVIDER);
+                g.drawRoundRect(0,0,getWidth()-1,getHeight()-1,24,24);
+                g.dispose();
+            }
+        };
+        panel.setOpaque(false);
+        panel.setBorder(BorderFactory.createEmptyBorder(padding,padding,padding,padding));
+        return panel;
+    }
+
+    public static JPanel workspace(JPanel page) {
+        JPanel card=card(14);
+        page.setBorder(BorderFactory.createEmptyBorder());
+        styleControls(page);
+        card.add(page);
+        return card;
+    }
+
+    private static void styleControls(Container parent) {
+        if (parent.getLayout() instanceof FlowLayout flow) {
+            parent.setLayout(new ToolbarLayout(flow));
+        }
+        for (Component component : parent.getComponents()) {
+            if (component instanceof JButton button) {
+                String text=button.getText();
+                if (text == null) continue;
+                button.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+                switch (text) {
+                    case "新增", "刷新", "查询", "修改" -> button.setIcon(new Glyph(text,16));
+                    case "统计" -> button.setIcon(new Glyph("挂号量统计",16));
+                }
+                switch (text) {
+                    case "查询", "统计", "确认挂号", "确认就诊", "生成排班", "收费" -> {
+                        button.setBackground(PRIMARY);
+                        button.setForeground(Color.WHITE);
+                        button.putClientProperty("FlatLaf.style", "hoverBackground: #006E67; pressedBackground: #075B59; borderColor: #007D75");
+                    }
+                    case "退号", "停诊" -> button.setForeground(DANGER);
+                    case "新增", "查看号源", "单据明细" -> button.setForeground(PRIMARY);
+                }
+            } else if (component instanceof JPanel || component instanceof JSplitPane || component instanceof JTabbedPane) {
+                styleControls((Container)component);
+            }
+        }
+    }
+
+    /** FlowLayout 默认只报一行的高度，窄屏换行后需要为下一行预留空间。 */
+    private static final class ToolbarLayout extends FlowLayout {
+        ToolbarLayout(FlowLayout flow) {
+            super(flow.getAlignment(), flow.getHgap(), flow.getVgap());
+        }
+
+        @Override public Dimension preferredLayoutSize(Container target) {
+            Dimension size = super.preferredLayoutSize(target);
+            Container outer = target;
+            while (outer.getWidth() == 0 && outer.getParent() != null) outer = outer.getParent();
+            int limit = outer.getWidth();
+            if (limit <= 0 || size.width <= limit) return size;
+            Insets insets = target.getInsets();
+            int available = limit - insets.left - insets.right - 2 * getHgap();
+            int width = 0, height = 0, used = insets.top + insets.bottom + 2 * getVgap();
+            for (Component child : target.getComponents()) {
+                if (!child.isVisible()) continue;
+                Dimension d = child.getPreferredSize();
+                if (width > 0 && width + d.width > available) {
+                    used += height + getVgap();
+                    width = height = 0;
+                }
+                width += d.width + getHgap();
+                height = Math.max(height, d.height);
+            }
+            return new Dimension(limit, used + height);
+        }
+    }
+
+    /** 标题放在表格上方，不用穿过文字的分组线。 */
+    public static javax.swing.border.Border tableTitle(String title) {
+        return BorderFactory.createTitledBorder(BorderFactory.createEmptyBorder(5,0,0,0), title,
+                javax.swing.border.TitledBorder.LEFT, javax.swing.border.TitledBorder.ABOVE_TOP,
+                font(Font.BOLD,14), TEXT_PRIMARY);
     }
 
     /**

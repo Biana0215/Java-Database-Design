@@ -2,186 +2,182 @@ package hospital.ui;
 
 import hospital.entity.SysUser;
 import hospital.service.DatabaseConfigService;
+import hospital.ui.common.Glyph;
 import hospital.ui.common.UiTheme;
 import hospital.ui.module.*;
 
-import javax.swing.BorderFactory;
-import javax.swing.DefaultListModel;
-import javax.swing.JButton;
-import javax.swing.JFrame;
-import javax.swing.JLabel;
-import javax.swing.JList;
-import javax.swing.JPanel;
-import javax.swing.JScrollPane;
-import javax.swing.JSplitPane;
-import javax.swing.ListCellRenderer;
-import javax.swing.ListSelectionModel;
-import javax.swing.SwingConstants;
-import java.awt.BorderLayout;
-import java.awt.CardLayout;
-import java.awt.Color;
-import java.awt.Component;
-import java.awt.Cursor;
-import java.awt.Dimension;
-import java.awt.FlowLayout;
-import java.awt.Font;
-import java.awt.Graphics;
-import java.awt.Graphics2D;
-import java.awt.GridBagConstraints;
-import java.awt.GridBagLayout;
-import java.awt.Insets;
-import java.awt.RenderingHints;
+import javax.swing.*;
+import java.awt.*;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
-/**
- * 主窗体：顶部信息栏 + 左侧按角色生成的菜单 + 右侧 CardLayout 内容区。
- */
 public class MainFrame extends JFrame {
-
     private static final String ROLE_ADMIN = "管理员";
     private static final String ROLE_REGISTRAR = "挂号员";
     private static final String ROLE_DOCTOR = "医生";
+    private static final String OVERVIEW = "门诊概览";
+    private record MenuItem(String group, String name) {}
 
-    private static final int MENU_WIDTH = 190;
-    private static final int MENU_ITEM_HEIGHT = 38;
-    private static final int TOP_BAR_HEIGHT = 52;
-    private static final int SELECTED_BAR_WIDTH = 3;
-    private static final String GROUP_PREFIX = "—— ";
-
-    private final CardLayout cardLayout = new CardLayout();
-    private final JPanel cardPanel = new JPanel(cardLayout);
-    private final JLabel moduleTitle = new JLabel(" ", SwingConstants.LEFT);
-    private final DefaultListModel<String> menuModel = new DefaultListModel<>();
-    private final JList<String> menuList = new JList<>(menuModel);
-    private final Map<String, MenuItem> menuIndex = new HashMap<>();
+    private final CardLayout cards = new CardLayout();
+    private final JPanel pages = new JPanel(cards);
+    private final Map<String, JToggleButton> links = new LinkedHashMap<>();
+    private final JLabel title = new JLabel();
+    private final JLabel section = new JLabel();
+    private final JLabel date = new JLabel();
+    private OverviewPanel overview;
 
     public MainFrame(SysUser user) {
-        super("医院挂号系统");
-        SysUser current = user != null ? user : Session.getCurrentUser();
-        if (current != null && Session.getCurrentUser() == null) {
-            Session.setCurrentUser(current);
-        }
-        initUi();
-    }
-
-    private void initUi() {
+        super("医院挂号系统 · 门诊工作站");
+        if (user != null && !Session.isLoggedIn()) Session.setCurrentUser(user);
         setDefaultCloseOperation(EXIT_ON_CLOSE);
-        setLayout(new BorderLayout());
-        getContentPane().setBackground(UiTheme.BACKGROUND);
-
-        add(buildTopBar(), BorderLayout.NORTH);
-
         List<MenuItem> items = buildMenu(Session.getRole());
-        fillMenu(items);
-        buildCards(items);
-
-        JScrollPane menuScroll = new JScrollPane(menuList);
-        menuScroll.setPreferredSize(new Dimension(MENU_WIDTH, 0));
-        menuScroll.setBorder(BorderFactory.createEmptyBorder());
-        menuScroll.getViewport().setBackground(Color.WHITE);
-        menuScroll.setBackground(Color.WHITE);
-        menuScroll.getVerticalScrollBar().setUnitIncrement(16);
-
-        JSplitPane splitPane = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, menuScroll, buildContentPanel());
-        splitPane.setDividerLocation(MENU_WIDTH);
-        splitPane.setDividerSize(1);
-        splitPane.setContinuousLayout(true);
-        splitPane.setBorder(BorderFactory.createEmptyBorder());
-        splitPane.setBackground(UiTheme.DIVIDER);
-        add(splitPane, BorderLayout.CENTER);
-
-        setSize(1100, 700);
-        setMinimumSize(new Dimension(900, 600));
+        add(sidebar(items), BorderLayout.WEST);
+        JPanel workspace = new JPanel(new BorderLayout());
+        workspace.setBackground(UiTheme.BACKGROUND);
+        workspace.add(topBar(), BorderLayout.NORTH);
+        pages.setOpaque(false);
+        pages.setBorder(BorderFactory.createEmptyBorder(16, 20, 18, 20));
+        workspace.add(pages, BorderLayout.CENTER);
+        add(workspace);
+        Rectangle screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+        setMinimumSize(new Dimension(Math.min(980,screen.width), Math.min(620,screen.height)));
+        setSize(Math.min(1350,screen.width), Math.min(878,screen.height));
         setLocationRelativeTo(null);
-
-        selectFirstModule();
+        if (!items.isEmpty()) showModule(items.getFirst());
     }
 
-    /**
-     * 顶部信息栏：主色深底，左侧系统名与角色标识，右侧账号操作。
-     */
-    private JPanel buildTopBar() {
-        JPanel bar = new JPanel(new BorderLayout());
-        bar.setBackground(UiTheme.PRIMARY_DARK);
-        bar.setPreferredSize(new Dimension(0, TOP_BAR_HEIGHT));
-        bar.setBorder(BorderFactory.createEmptyBorder(0, 18, 0, 12));
-
-        JPanel left = new JPanel(new GridBagLayout());
-        left.setOpaque(false);
-
-        JLabel brand = new JLabel("医院挂号系统");
-        brand.setFont(UiTheme.titleFont(16, true));
-        brand.setForeground(Color.WHITE);
-
-        GridBagConstraints gbc = new GridBagConstraints();
-        gbc.gridy = 0;
-        gbc.anchor = GridBagConstraints.WEST;
-        gbc.insets = new Insets(0, 0, 0, 10);
-        left.add(brand, gbc);
-
-        String role = roleText();
-        if (!role.isEmpty()) {
-            gbc.insets = new Insets(0, 0, 0, 0);
-            left.add(new RoleBadge(role, roleColor(role)), gbc);
+    private JPanel sidebar(List<MenuItem> items) {
+        JPanel rail = new JPanel(new BorderLayout());
+        rail.setPreferredSize(new Dimension(206,0));
+        rail.setBackground(UiTheme.NAV);
+        JLabel brand = new JLabel("门诊工作站",new Glyph("标志",33), SwingConstants.LEFT);
+        brand.setIconTextGap(12);
+        brand.setForeground(UiTheme.MINT);
+        brand.setFont(UiTheme.titleFont(19,true));
+        brand.setBorder(BorderFactory.createEmptyBorder(17,22,17,0));
+        rail.add(brand,BorderLayout.NORTH);
+        JPanel nav = new JPanel();
+        nav.setLayout(new BoxLayout(nav,BoxLayout.Y_AXIS));
+        nav.setBackground(UiTheme.NAV);
+        nav.setBorder(BorderFactory.createEmptyBorder(0,12,3,8));
+        ButtonGroup group = new ButtonGroup();
+        String last = "";
+        for (MenuItem item : items) {
+            if (!last.equals(item.group) && !item.name.equals(OVERVIEW)) {
+                JLabel label = new JLabel(item.group);
+                label.setForeground(UiTheme.NAV_MUTED);
+                label.setFont(UiTheme.font(Font.PLAIN,12));
+                label.setBorder(BorderFactory.createEmptyBorder(6,14,3,0));
+                label.setAlignmentX(0);
+                nav.add(label);
+            }
+            last = item.group;
+            JToggleButton link = new JToggleButton(item.name,new Glyph(item.name,18));
+            link.setHorizontalAlignment(SwingConstants.LEFT);
+            link.setIconTextGap(13);
+            link.setForeground(UiTheme.NAV_TEXT);
+            link.setBackground(UiTheme.NAV);
+            link.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+            link.putClientProperty("FlatLaf.style", "arc: 14; borderWidth: 0; focusWidth: 0; hoverBackground: #1F4550; selectedBackground: #087C75; selectedForeground: #FFFFFF; pressedBackground: #14665F");
+            link.setMargin(new Insets(4,14,4,10));
+            link.setMaximumSize(new Dimension(Integer.MAX_VALUE,32));
+            link.setPreferredSize(new Dimension(172,32));
+            link.setAlignmentX(0);
+            link.addActionListener(e -> showModule(item));
+            group.add(link);
+            links.put(item.name,link);
+            nav.add(link);
         }
-        bar.add(left, BorderLayout.WEST);
+        JScrollPane scroll = new JScrollPane(nav,JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        scroll.setBorder(null);
+        scroll.getViewport().setBackground(UiTheme.NAV);
+        scroll.getVerticalScrollBar().setUnitIncrement(28);
+        scroll.getVerticalScrollBar().setBackground(UiTheme.NAV);
+        scroll.getVerticalScrollBar().setPreferredSize(new Dimension(6,0));
+        rail.add(scroll);
+        JPanel profile = new JPanel(new BorderLayout(12,0));
+        profile.setBackground(new Color(0x0C2834));
+        profile.setBorder(BorderFactory.createEmptyBorder(10,22,10,16));
+        JLabel avatar = new JLabel(new Glyph("用户名",24));
+        avatar.setForeground(UiTheme.MINT);
+        profile.add(avatar,BorderLayout.WEST);
+        JPanel info = new JPanel(new GridLayout(2,1));
+        info.setOpaque(false);
+        JLabel name = new JLabel(Session.isLoggedIn() ? Session.getCurrentUser().getUsername() : "未登录");
+        name.putClientProperty("html.disable",true);
+        name.setForeground(Color.WHITE);
+        name.setFont(UiTheme.titleFont(14,true));
+        JLabel role = new JLabel(Session.getRole());
+        role.setForeground(UiTheme.NAV_MUTED);
+        role.setFont(UiTheme.font(Font.PLAIN,12));
+        info.add(name);info.add(role);profile.add(info);
+        rail.add(profile,BorderLayout.SOUTH);
+        return rail;
+    }
 
-        JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 9));
-        right.setOpaque(false);
+    private JPanel topBar() {
+        JPanel header = new JPanel(new BorderLayout());
+        header.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0,0,1,0,UiTheme.DIVIDER),
+                BorderFactory.createEmptyBorder(15,26,15,20)));
+        JPanel heading = new JPanel(new FlowLayout(FlowLayout.LEFT,0,4));
+        section.setForeground(UiTheme.TEXT_MUTED);
+        heading.add(section);
+        title.setFont(UiTheme.titleFont(19,true));
+        heading.add(title);
+        header.add(heading,BorderLayout.WEST);
+        JPanel tools = new JPanel(new FlowLayout(FlowLayout.RIGHT,6,0));
+        date.setForeground(UiTheme.TEXT_MUTED);
+        date.setBorder(BorderFactory.createEmptyBorder(0,0,0,12));
+        tools.add(date);
         if (DatabaseConfigService.isAdmin(Session.getCurrentUser())) {
-            right.add(topButton("数据库配置", () -> AccountDialog.configure(this)));
+            tools.add(action("数据库配置", () -> AccountDialog.configure(this)));
         }
-        right.add(topButton("修改密码", () -> AccountDialog.changePassword(this, this::logout)));
-        right.add(topButton("退出登录", this::logout));
-        bar.add(right, BorderLayout.EAST);
-        return bar;
+        tools.add(action("修改密码", () -> AccountDialog.changePassword(this,this::logout)));
+        tools.add(action("退出登录",this::logout));
+        header.add(tools,BorderLayout.EAST);
+        return header;
     }
 
-    private JButton topButton(String text, Runnable action) {
-        JButton button = new JButton(text);
-        button.setFont(UiTheme.font(Font.PLAIN, 14));
-        button.setForeground(Color.WHITE);
-        button.setContentAreaFilled(false);
-        button.setBorder(BorderFactory.createEmptyBorder(6, 12, 6, 12));
+    private JButton action(String text, Runnable task) {
+        JButton button = new JButton(text,new Glyph(text,17));
+        button.setIconTextGap(7);
+        button.putClientProperty("JButton.buttonType","toolBarButton");
+        button.setFont(UiTheme.font(Font.PLAIN,13));
         button.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        button.addActionListener(e -> action.run());
+        button.addActionListener(e -> task.run());
         return button;
     }
 
-    /**
-     * 右侧内容区：模块标题（18px 加粗）+ 一条浅色分隔线 + 卡片面板。
-     */
-    private JPanel buildContentPanel() {
-        JPanel panel = new JPanel(new BorderLayout());
-        panel.setBackground(UiTheme.BACKGROUND);
+    private void showModule(MenuItem item) {
+        JToggleButton link = links.get(item.name);
+        link.setSelected(true);
+        link.scrollRectToVisible(new Rectangle(link.getSize()));
+        title.setText(item.name);
+        section.setText(item.group + "    /    ");
+        date.setText(LocalDate.now().format(DateTimeFormatter.ofPattern("M月d日  EEEE",Locale.CHINA)));
+        // 只初始化访问过的模块，避免登录时为其他菜单提前查库。
+        if (link.getClientProperty("loaded") == null) {
+            if (OVERVIEW.equals(item.name)) {
+                overview = new OverviewPanel(name -> links.get(name).doClick(0));
+                pages.add(overview,item.name);
+            } else {
+                pages.add(UiTheme.workspace(createPanel(item.name)),item.name);
+            }
+            link.putClientProperty("loaded",true);
+        }
+        cards.show(pages,item.name);
+        if (OVERVIEW.equals(item.name)) overview.refresh();
+    }
 
-        JPanel titleArea = new JPanel(new BorderLayout());
-        titleArea.setBackground(UiTheme.BACKGROUND);
-        titleArea.setBorder(BorderFactory.createEmptyBorder(16, 20, 10, 20));
-
-        moduleTitle.setFont(UiTheme.titleFont(18, true));
-        moduleTitle.setForeground(UiTheme.TEXT_PRIMARY);
-        titleArea.add(moduleTitle, BorderLayout.CENTER);
-
-        JPanel divider = new JPanel();
-        divider.setBackground(UiTheme.DIVIDER);
-        divider.setPreferredSize(new Dimension(0, 1));
-
-        JPanel header = new JPanel(new BorderLayout());
-        header.setBackground(UiTheme.BACKGROUND);
-        header.add(titleArea, BorderLayout.CENTER);
-        header.add(divider, BorderLayout.SOUTH);
-        panel.add(header, BorderLayout.NORTH);
-
-        cardPanel.setBackground(UiTheme.BACKGROUND);
-        cardPanel.setBorder(BorderFactory.createEmptyBorder(12, 20, 16, 20));
-        panel.add(cardPanel, BorderLayout.CENTER);
-        return panel;
+    private void logout() {
+        Session.clear();
+        new LoginFrame().setVisible(true);
+        dispose();
     }
 
     /**
@@ -190,6 +186,7 @@ public class MainFrame extends JFrame {
     private static List<MenuItem> buildMenu(String role) {
         List<MenuItem> items = new ArrayList<>();
         if (ROLE_ADMIN.equals(role)) {
+            addGroup(items, "工作台", "门诊概览");
             addGroup(items, "基础资料", "患者管理", "科室管理", "医生管理", "用户管理");
             addGroup(items, "排班号源", "排班管理", "排班查询");
             addGroup(items, "挂号收费", "挂号", "退号", "收费", "日结汇总");
@@ -207,63 +204,6 @@ public class MainFrame extends JFrame {
     private static void addGroup(List<MenuItem> items, String group, String... names) {
         for (String name : names) {
             items.add(new MenuItem(group, name));
-        }
-    }
-
-    /**
-     * 填充菜单列表，每组前插入一行组名作为分隔。
-     */
-    private void fillMenu(List<MenuItem> items) {
-        menuModel.clear();
-        menuIndex.clear();
-
-        menuList.setFont(UiTheme.font(Font.PLAIN, 14));
-        menuList.setFixedCellHeight(MENU_ITEM_HEIGHT);
-        menuList.setBackground(Color.WHITE);
-        menuList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        menuList.setBorder(BorderFactory.createEmptyBorder(4, 0, 4, 0));
-        menuList.setCellRenderer(new MenuRenderer());
-        menuList.addListSelectionListener(e -> {
-            if (e.getValueIsAdjusting()) {
-                return;
-            }
-            String value = menuList.getSelectedValue();
-            if (value == null || value.startsWith(GROUP_PREFIX)) {
-                // 组名只是分隔行，不允许选中
-                menuList.clearSelection();
-                return;
-            }
-            MenuItem item = menuIndex.get(value);
-            if (item != null) {
-                showModule(item.name);
-            }
-        });
-
-        String lastGroup = null;
-        for (MenuItem item : items) {
-            if (!item.group.equals(lastGroup)) {
-                menuModel.addElement(GROUP_PREFIX + item.group + " ——");
-                lastGroup = item.group;
-            }
-            menuModel.addElement(item.name);
-            menuIndex.put(item.name, item);
-        }
-    }
-
-    /**
-     * 为每个菜单项建一张卡片；面板由 createPanel 分发，各成员只改自己的 case。
-     */
-    private void buildCards(List<MenuItem> items) {
-        if (items.isEmpty()) {
-            cardPanel.add(new PlaceholderPanel("无可用功能"), "无可用功能");
-            return;
-        }
-        Set<String> names = new LinkedHashSet<>();
-        for (MenuItem item : items) {
-            names.add(item.name);
-        }
-        for (String name : names) {
-            cardPanel.add(createPanel(name), name);
         }
     }
 
@@ -301,144 +241,4 @@ public class MainFrame extends JFrame {
         }
     }
 
-    /**
-     * 默认选中第一个可点击的菜单项。
-     */
-    private void selectFirstModule() {
-        for (int i = 0; i < menuModel.size(); i++) {
-            if (!menuModel.get(i).startsWith(GROUP_PREFIX)) {
-                menuList.setSelectedIndex(i);
-                return;
-            }
-        }
-        moduleTitle.setText("无可用功能");
-        cardLayout.show(cardPanel, "无可用功能");
-    }
-
-    private void showModule(String name) {
-        moduleTitle.setText(name);
-        cardLayout.show(cardPanel, name);
-    }
-
-    private void logout() {
-        Session.clear();
-        new LoginFrame().setVisible(true);
-        dispose();
-    }
-
-    /**
-     * 角色文案：未登录时不显示角色标签。
-     */
-    private static String roleText() {
-        String role = Session.getRole();
-        return role == null || role.isEmpty() ? "" : role;
-    }
-
-    /**
-     * 角色标识色：医生用成功色、挂号员用警告色，其余统一浅蓝。
-     */
-    private static Color roleColor(String role) {
-        if (ROLE_DOCTOR.equals(role)) {
-            return UiTheme.SUCCESS;
-        }
-        if (ROLE_REGISTRAR.equals(role)) {
-            return UiTheme.WARNING;
-        }
-        return UiTheme.PRIMARY;
-    }
-
-    /**
-     * 菜单渲染：分组行 12px 灰字，选中项浅蓝底 + 左侧 3px 主色竖条。
-     */
-    private static final class MenuRenderer extends JPanel implements ListCellRenderer<String> {
-
-        private final JLabel text = new JLabel();
-        private boolean selectedItem;
-
-        private MenuRenderer() {
-            super(new BorderLayout());
-            setOpaque(true);
-            text.setOpaque(false);
-            add(text, BorderLayout.CENTER);
-        }
-
-        @Override
-        public Component getListCellRendererComponent(JList<? extends String> list, String value, int index,
-                                                      boolean isSelected, boolean cellHasFocus) {
-            String raw = value == null ? "" : value;
-            boolean groupRow = raw.startsWith(GROUP_PREFIX);
-            selectedItem = isSelected && !groupRow;
-
-            if (groupRow) {
-                String groupName = raw.substring(GROUP_PREFIX.length()).replace(" ——", "");
-                text.setText(groupName);
-                text.setFont(UiTheme.font(Font.PLAIN, 12));
-                text.setForeground(UiTheme.TEXT_MUTED);
-                text.setBorder(BorderFactory.createEmptyBorder(12, 16, 4, 8));
-                setBackground(Color.WHITE);
-            } else {
-                text.setText(raw);
-                text.setFont(UiTheme.font(Font.PLAIN, 14));
-                text.setForeground(selectedItem ? UiTheme.PRIMARY : UiTheme.TEXT_PRIMARY);
-                text.setBorder(BorderFactory.createEmptyBorder(0, 20, 0, 8));
-                setBackground(selectedItem ? UiTheme.PRIMARY_SOFT : Color.WHITE);
-            }
-            return this;
-        }
-
-        @Override
-        protected void paintComponent(Graphics g) {
-            super.paintComponent(g);
-            if (!selectedItem) {
-                return;
-            }
-            Graphics2D g2 = (Graphics2D) g.create();
-            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g2.setColor(UiTheme.PRIMARY);
-            g2.fillRect(0, 0, SELECTED_BAR_WIDTH, getHeight());
-            g2.dispose();
-        }
-    }
-
-    /**
-     * 顶部角色标签：半透明白底圆角小胶囊。
-     */
-    private static final class RoleBadge extends JLabel {
-
-        private final Color accent;
-
-        private RoleBadge(String text, Color accent) {
-            super(text);
-            this.accent = accent;
-            setOpaque(false);
-            setFont(UiTheme.font(Font.PLAIN, 12));
-            setForeground(Color.WHITE);
-            setBorder(BorderFactory.createEmptyBorder(3, 20, 3, 10));
-        }
-
-        @Override
-        protected void paintComponent(Graphics g) {
-            Graphics2D g2 = (Graphics2D) g.create();
-            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g2.setColor(new Color(255, 255, 255, 38));
-            g2.fillRoundRect(0, 0, getWidth(), getHeight(), getHeight(), getHeight());
-            g2.setColor(accent);
-            g2.fillOval(10, getHeight() / 2 - 3, 6, 6);
-            g2.dispose();
-            super.paintComponent(g);
-        }
-    }
-
-    /**
-     * 菜单数据：所属分组 + 模块名称。
-     */
-    private static final class MenuItem {
-        private final String group;
-        private final String name;
-
-        private MenuItem(String group, String name) {
-            this.group = group;
-            this.name = name;
-        }
-    }
 }
