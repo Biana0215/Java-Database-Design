@@ -1,12 +1,15 @@
-# 医院挂号系统
+# 医院挂号系统 · 患者自助预约版
 
 《软件系统综合设计》课程设计 · 4 人小组 · 2 周开发周期
 
-患者可以注册账号、选择可预约的医生排班和号源，在「我的挂号」中模拟缴费或退号。医生在「门诊接诊」查看本人排班并确认就诊。管理员维护账号、排班和统计报表。系统保留院内代办流程和历史单据。
+同一套桌面应用提供患者、院内代办、医生和管理员四种工作界面。患者可以从选科室、选医生到选号、缴费独立完成一次预约。医生在「门诊接诊」确认就诊，管理员在「门诊概览」查看当天挂号、退号和收款情况。缴费与退费只更新演示记录，不涉及真实资金。
 
-**JDK 26** · **Swing + FlatLaf 3.8（FlatMac 浅色主题）** · **JDBC** · **openGauss / MySQL 8.4**
+**JDK 26** · **Swing + FlatLaf 3.8** · **JDBC** · **openGauss / MySQL 8.4**
 
-[快速开始](#快速开始) · [演示账号](#演示账号) · [功能与权限](#功能与权限) · [数据库脚本](#数据库脚本) · [开发与验收](#开发与验收)
+[快速开始](#快速开始) · [演示账号](#演示账号) · [预约与退费演示](#预约与退费演示) · [功能与权限](#功能与权限) · [数据库脚本](#数据库脚本) · [开发与验收](#开发与验收)
+
+> [!IMPORTANT]
+> 从 v1.2 升级的团队请先确认 `sys_user` 表已包含 `patient_id`。若缺少该列，由数据库维护者备份后执行一次对应的 [07 增量脚本](#数据库脚本)。已经升级的共享库无需重复执行。
 
 ![患者端预约挂号，按科室选择有余号的排班](docs/images/patient.png)
 
@@ -29,42 +32,59 @@
 2. 将 `src/` 标记为 **Sources Root**，在 **Libraries** 中将 [lib/](lib/) 下的 `flatlaf-3.8.jar`、`opengauss-jdbc-5.1.0-og.jar` 和 `mysql-connector-j-8.4.0.jar` 添加到当前模块。
 3. 将运行配置的工作目录设为仓库根目录，主类为 [`hospital.App`](src/hospital/App.java)。
 
-### 2. 连接共享数据库（openGauss / MySQL）
+### 2. 准备数据库配置
 
-组员接入已升级的共享库后可直接运行。**旧版 v1.2 数据库**由维护者按[数据库脚本](#数据库脚本)执行一次对应的 07 增量升级。已含 `sys_user.patient_id` 的库不用重复执行。openGauss 与 MySQL 8.4 是两个独立库，数据互不同步。
+已有团队共享库的组员只需把对应的配置文件放在项目根目录。首次搭建独立演示库时，先按[数据库脚本](#数据库脚本)初始化 `hospital`，再复制下表中的模板，填写 `url`、`user` 和 `password`。三个字段均不能为空。数据库密码与下方的[演示账号](#演示账号)密码用途不同。
 
-首次运行时，将组内提供的 `db.properties` 放在项目根目录，或按下表复制模板并填写 `url`、`user`、`password`。程序也兼容 `src/db.properties`。登录页只提供登录和患者注册，日常连接配置由内置 `admin` 登录后管理。请勿将真实配置提交到 Git 或打入公开压缩包。
-
-| 配置项 | openGauss（默认共享库） | MySQL 8.4（独立兼容库） |
+| 数据库 | 从模板复制到项目根目录 | JDBC 地址示例 |
 |---|---|---|
-| 配置文件 | `db.properties`（模板：[db.properties.template](config/db.properties.template)） | `db-mysql.properties`（模板：[db-mysql.properties.template](config/db-mysql.properties.template)） |
-| 驱动类 | `org.opengauss.Driver` | `com.mysql.cj.jdbc.Driver` |
-| JDBC 地址格式 | `jdbc:opengauss://主机:端口/hospital?sslmode=require` | `jdbc:mysql://主机:端口/hospital?sslMode=REQUIRED&serverTimezone=Asia/Shanghai` |
-| 启动配置 | 根目录 `db.properties` → `src/db.properties` → classpath `/db.properties` | 可选用 `-Dhospital.config=db-mysql.properties` 指定已准备好的文件，或使用发行包的 MySQL 启动脚本 |
+| openGauss | [配置模板](config/db.properties.template) → `db.properties` | `jdbc:opengauss://主机:端口/hospital?sslmode=require` |
+| MySQL 8.4 | [配置模板](config/db-mysql.properties.template) → `db-mysql.properties` | `jdbc:mysql://主机:端口/hospital?sslMode=REQUIRED&connectionTimeZone=Asia/Shanghai` |
 
-- **共享联调注意**：若云端服务器开启了安全组/防火墙白名单，需放行组员访问对应数据库端口；使用本机全局代理或 TUN 模式连接云端 MySQL 出现超时时，可关闭代理或在配置中绑定本机直连网卡（见模板说明）。
-- **TLS 证书校验**：演示模式可使用 `sslmode=require` / `sslMode=REQUIRED` 加密传输；需要校验服务端证书身份时，按模板改用 `verify-ca` / `verify-full` 并指定 `sslrootcert`。
+两个数据库独立保存账号、排班和挂号单，数据不会自动同步。团队联调时请确认所有人使用同一实例。真实配置只保存在本机，不要提交到 Git 或打入分发包。
 
-### 3. 启动与试用
+### 3. 在 IDEA 中选择数据库并运行
 
-运行 `hospital.App`，点击「注册患者账号」填写用户名、密码、就诊人姓名和电话。登录后，选择科室、可预约排班和号源，确认后进入「我的挂号」。选中单据即可模拟缴费，填写原因后可退号。课程演示不涉及真实资金。已有患者档案请由管理员核验后绑定。详见[使用与演示指南](docs/使用与演示指南.md)。
+**登录页只提供登录和患者注册。** 要分别体验两个数据库，可以复制一份 `hospital.App` 运行配置，在 **Run → Edit Configurations → Modify options → Add VM options** 中设置启动参数。
+
+| 运行配置 | VM options | 使用的文件 |
+|---|---|---|
+| openGauss | 留空 | 默认读取根目录的 `db.properties`，也兼容 `src/db.properties` |
+| MySQL 8.4 | `-Dhospital.config=db-mysql.properties` | 根目录的 `db-mysql.properties` |
+
+选择运行配置后启动程序。若使用打包版，直接双击 `启动-openGauss.cmd` 或 `启动-MySQL.cmd`。
+
+> [!TIP]
+> **指定了 MySQL 却仍连到 openGauss？** 检查参数是否填在 **VM options**、工作目录是否为仓库根目录、文件名是否与参数一致。[DBUtil](src/hospital/util/DBUtil.java) 找不到指定文件时，会继续查找 `src/db.properties` 和 classpath 中的 `/db.properties`。演示前可用内置 `admin` 打开「数据库配置」，核对当前文件和 JDBC 地址。
 
 <details>
-<summary>不使用 IDEA：用 Windows PowerShell 编译运行或构建零凭据组员包</summary>
+<summary>Windows PowerShell 编译与启动</summary>
+
+在仓库根目录执行以下命令。编译一次后，在下方两条启动命令中任选一条。
 
 ```powershell
-# 方式一：直接编译并运行（确保工作目录已有 db.properties）
 $build = (New-Item -ItemType Directory -Force -Path 'out/classes').FullName
 $files = (Get-ChildItem 'src/hospital' -Recurse -Filter '*.java').FullName
 javac -encoding UTF-8 -cp 'lib/*' -d $build $files
-Copy-Item 'src/hospital/assets' -Destination "$build/hospital/assets" -Recurse -Force
-if ($LASTEXITCODE -eq 0) { java -cp "$build;lib/*" hospital.App }
-
-# 方式二：构建可双击启动的零凭据组员压缩包（输出到 dist/，自动排除真实 .properties）
-powershell -ExecutionPolicy Bypass -File scripts/build.ps1
+if ($LASTEXITCODE -ne 0) { throw '编译失败，请检查 JDK 和 lib 目录' }
+$assets = New-Item -ItemType Directory -Force -Path "$build/hospital/assets"
+Copy-Item 'src/hospital/assets/*' -Destination $assets.FullName -Recurse -Force
 ```
 
-导出可运行 JAR 或分发组员包时，`lib/` 下的依赖必须随包提供。真实 `db.properties` / `db-mysql.properties` 仅通过私密渠道单独发给组员并放在启动脚本同目录，不要打包进 JAR 或 ZIP。
+**使用默认配置**
+
+```powershell
+java -cp "$build;lib/*" hospital.App
+```
+
+**使用 MySQL 配置**
+
+```powershell
+if (-not (Test-Path -LiteralPath 'db-mysql.properties' -PathType Leaf)) { throw '请先准备 db-mysql.properties' }
+java '-Dhospital.config=db-mysql.properties' -cp "$build;lib/*" hospital.App
+```
+
+需要分发时，运行 `powershell -ExecutionPolicy Bypass -File scripts/build.ps1`。脚本将程序、驱动和配置模板打包到 `dist/`。运行时的 Java 版本应与编译版本相同或更高。
 
 </details>
 
@@ -80,6 +100,20 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 | 院内代办 | `guahao`、`guahao2` | 患者管理、挂号、退号、收费、日结汇总，共 5 项 |
 
 原「挂号员」账号沿用数据库角色值，界面显示为「院内代办」。四种统计汇总为「统计报表」页的四个标签。医生接诊仅对医生账号开放。
+
+## 预约与退费演示
+
+使用独立演示库和虚构的就诊人信息。下面这组操作可以同时检查患者端的单据状态和管理员端的日结数据。
+
+| 步骤 | 操作 | 核对结果 |
+|---|---|---|
+| 1. 注册 | 在登录页点击「注册患者账号」，填写账号、密码、就诊人姓名和联系电话 | 用新账号登录，侧栏显示「预约挂号」和「我的挂号」 |
+| 2. 预约 | 在「预约挂号」选择科室、明天有余号的排班和具体号源，核对费用后确认 | 记下挂号单号，关闭成功提示后进入「我的挂号」 |
+| 3. 缴费 | 选中刚才的单据，点击「模拟缴费」 | 查看缴费状态和明细，同一单据不能重复缴费 |
+| 4. 退号 | 选中同一张单据，点击「退号」并填写原因 | 挂号状态变为「已退号」，系统记录退费。正常排班下，该号源重新可挂 |
+| 5. 对账 | 切换到 `admin`，打开「日结汇总」 | 当天收款和退款分别计入一笔。若两步在同一天完成，这张单据对当天净收入的贡献为 0 元 |
+
+想演示接诊时，请另选 `doctor1` 对应医生张明远当天尚未截止的正常排班。挂号后切换到 `doctor1`，在「门诊接诊」选中该单，点击「标记已就诊」。已就诊单无法退号，未来日期的单据不能提前确认就诊。更多场景见[使用与演示指南](docs/使用与演示指南.md)。
 
 ## 功能与权限
 
@@ -130,7 +164,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 | 从 openGauss v1.1 保留数据升级 | [05 升至 v1.2](sql/05_upgrade_v1_2.sql) → [07 患者账号](sql/07_upgrade_patient_accounts.sql) → [04 核对](sql/04_verify.sql) |
 | 已有 openGauss v1.2 库 | 执行一次 [07 患者账号升级](sql/07_upgrade_patient_accounts.sql)，再用 [04 核对](sql/04_verify.sql) 检查一致性 |
 | 已有 MySQL 8.4 v1.2 库 | 执行一次 [07 MySQL 患者账号升级](sql/07_upgrade_patient_accounts_mysql.sql)，DDL 自动提交 |
-| 演示数据日期已过 | 仅在已导入 02 的 v1.2 教学演示库执行 [06 补充演示数据](sql/06_demo_refresh.sql) → [04 核对](sql/04_verify.sql) |
+| openGauss 演示排班已过期 | 仅在已导入 02 的独立教学演示库执行 [06 补充演示数据](sql/06_demo_refresh.sql) → [04 核对](sql/04_verify.sql) |
 
 - **初始化**：02 按数据库当天造数，包含 10 个科室、40 位医生、300 位患者、60 个排班、1,800 个号源、1,000 张挂号单及对应收费记录、4 个账号。
 - **升级**：先退出旧客户端并备份，使用 [upgrade_baseline.sql](tools/验收/upgrade_baseline.sql) 对比升级前后的行数与金额。03、05、07 是一次性脚本，不要在新库重复执行。04 的四项 `failures` 均应为 0。
@@ -141,7 +175,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 | 场景 | 处理方式 |
 |---|---|
 | 并发占号 | 每个号一条 `slot`，剩余号数实时统计「可挂」记录。事务内先锁定排班再条件更新号源，影响行数为 0 表示占号失败；有效单唯一约束（openGauss 部分唯一索引 / MySQL 生成列唯一约束）确保同一号源并发下零超卖 |
-| 防重复提交与异步加载 | 远端查询与提交全部在后台线程执行，配合提交锁与按钮防抖，消除双击重复挂号/重复收费和界面假死 |
+| 防重复提交与异步加载 | 挂号与模拟缴费在后台线程执行，提交期间禁用操作按钮，防止连续点击重复提交 |
 | 挂号截止 | 按客户端本地时间，当天上午号 12:00、下午号 18:00 截止。选号和提交双端校验 |
 | 价格与科室 | 挂号单保留医生配置价和本单金额，管理员改价必填原因。排班保存当时科室，医生调科后旧排班暂停新挂号，历史报表归属不变 |
 | 收费与就诊 | 正常排班的「已挂号」「已就诊」单均可收费，每单限一次。已退号不能收费；已就诊不能退号 |
@@ -157,17 +191,17 @@ src/hospital/
 ├── assets/         登录主视觉、概览横幅与应用图标资源
 ├── ui/             登录、主窗口、账号与数据库配置对话框、会话
 │   ├── common/     主题、异步加载器、分页栏、表格、日期控件与图标
-│   └── module/     门诊概览、可视化双栏挂号台、业务面板及 dialog/
+│   └── module/     门诊概览、预约挂号、我的挂号、门诊接诊等业务面板
 ├── service/        业务校验、事务、挂号截止规则、数据库配置
 ├── dao/            原生 JDBC 与 PreparedStatement，双库方言适配与统计聚合
 ├── entity/         8 张表的实体，stat/ 下为统计结果对象
-└── util/DBUtil.java 线程安全连接池、双库主键返回、配置切换与 TLS 状态评估
+└── util/DBUtil.java 连接池、双库主键返回、启动配置读取与 TLS 状态评估
 config/             db.properties.template / db-mysql.properties.template
 scripts/            build.ps1（纯 Swing 零凭据组员包构建脚本）
 tools/              只读云端校验（ReadOnlyCloudVerify）、隔离库双库验收（DualDbAcceptance）
 ```
 
-按 `ui → service → dao → entity` 分层。界面不写 SQL、不直接创建 DAO。Service 获取连接并管理事务；DAO 的数据库方法以 `Connection` 为第一个参数，不自行连接、提交或回滚。以挂号为例：[RegisterPanel](src/hospital/ui/module/RegisterPanel.java) → [RegistrationService](src/hospital/service/RegistrationService.java) → [SlotDao](src/hospital/dao/SlotDao.java) 条件占号 → [RegistrationDao](src/hospital/dao/RegistrationDao.java) 写单并返回主键。
+按 `ui → service → dao → entity` 分层。界面不写 SQL、不直接创建 DAO。Service 获取连接并管理事务；DAO 的数据库方法以 `Connection` 为第一个参数，不自行连接、提交或回滚。患者预约的调用路径为 [RegisterPanel](src/hospital/ui/module/RegisterPanel.java) → [RegistrationService](src/hospital/service/RegistrationService.java) → [SlotDao](src/hospital/dao/SlotDao.java) 条件占号 → [RegistrationDao](src/hospital/dao/RegistrationDao.java) 写单并返回主键。
 
 <details>
 <summary>本项目的双库方言兼容约定（openGauss 与 MySQL 8.4）</summary>
