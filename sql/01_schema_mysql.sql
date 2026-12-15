@@ -93,12 +93,16 @@ CREATE TABLE sys_user (
     pwd_hash VARCHAR(100) COLLATE utf8mb4_bin NOT NULL,
     role VARCHAR(20) COLLATE utf8mb4_bin NOT NULL,
     doctor_id INT DEFAULT NULL,
+    patient_id INT DEFAULT NULL,
     status VARCHAR(20) COLLATE utf8mb4_bin DEFAULT '启用',
     PRIMARY KEY (user_id),
     UNIQUE KEY username (username),
     KEY doctor_id (doctor_id),
+    UNIQUE KEY uq_user_patient (patient_id),
+    CONSTRAINT fk_user_patient FOREIGN KEY (patient_id) REFERENCES patient (patient_id),
+    CONSTRAINT ck_user_patient CHECK ((role = '患者' AND patient_id IS NOT NULL AND doctor_id IS NULL) OR (role <> '患者' AND patient_id IS NULL)),
     CONSTRAINT sys_user_ibfk_1 FOREIGN KEY (doctor_id) REFERENCES doctor (doctor_id),
-    CONSTRAINT sys_user_chk_1 CHECK (role IN ('挂号员', '医生', '管理员')),
+    CONSTRAINT sys_user_chk_1 CHECK (role IN ('挂号员', '医生', '管理员', '患者')),
     CONSTRAINT sys_user_chk_2 CHECK (status IN ('启用', '停用'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 

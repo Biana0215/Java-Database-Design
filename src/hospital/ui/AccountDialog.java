@@ -1,5 +1,6 @@
 package hospital.ui;
 
+import hospital.entity.Patient;
 import hospital.service.BusinessException;
 import hospital.service.DatabaseConfigService;
 import hospital.service.SysUserService;
@@ -68,19 +69,28 @@ final class AccountDialog extends JDialog {
     }
 
     static void register(JFrame owner, Consumer<String> accepted) {
-        AccountDialog d = new AccountDialog(owner, "注册账号", "提交注册",
-                "<html>申请挂号员账号，管理员核实启用后方可登录。<br>用户名最多 30 字节，密码至少 6 位。</html>");
+        AccountDialog d = new AccountDialog(owner, "注册患者账号", "注册并建档",
+                "<html>注册后可为本人预约挂号，密码至少 6 位。<br>已有就诊档案？请联系管理员核验身份并关联账号。</html>");
         JTextField username = d.addRow("用户名", new JTextField(20));
         JPasswordField password = d.addRow("密码", new JPasswordField(20));
         JPasswordField confirm = d.addRow("确认密码", new JPasswordField(20));
+        JTextField patientName = d.addRow("就诊人姓名", new JTextField(20));
+        JTextField phone = d.addRow("联系电话", new JTextField(20));
+        JComboBox<String> gender = d.addRow("性别", new JComboBox<>(new String[]{"不填写", "男", "女"}));
+        JTextField idCard = d.addRow("证件号（选填）", new JTextField(20));
         d.submit.addActionListener(e -> {
             String name = username.getText().trim();
             String pass = new String(password.getPassword());
             String repeat = new String(confirm.getPassword());
-            d.runTask(() -> new SysUserService().register(name, pass, repeat), () -> {
+            Patient profile = new Patient();
+            profile.setPatientName(patientName.getText());
+            profile.setPhone(phone.getText());
+            profile.setGender(gender.getSelectedIndex() == 0 ? null : (String) gender.getSelectedItem());
+            profile.setIdCard(idCard.getText());
+            d.runTask(() -> new SysUserService().register(name, pass, repeat, profile), () -> {
                 d.dispose();
                 accepted.accept(name);
-                UiUtil.info(owner, "注册已提交，请联系管理员在「用户管理」中启用账号。");
+                UiUtil.info(owner, "患者账号注册成功，请使用刚设置的密码登录。");
             });
         });
         d.open();

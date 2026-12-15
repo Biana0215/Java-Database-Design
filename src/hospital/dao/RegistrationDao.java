@@ -39,7 +39,7 @@ public class RegistrationDao {
                     + "r.base_reg_fee, r.fee_adjust_reason, "
                     + "op.username as operator_name, u.username as refund_operator_name, "
                     + "p.patient_name, p.gender as patient_gender, p.phone as patient_phone, "
-                    + "d.doctor_name, dp.dept_name, s.work_date, s.period, s.status as schedule_status, "
+                    + "d.doctor_id, d.doctor_name, dp.dept_name, s.work_date, s.period, s.status as schedule_status, "
                     + "sl.seq_no as slot_seq_no, "
                     + "c.amount as charged_amount, c.status as charge_status, "
                     + "c.pay_method as charge_pay_method, c.pay_time as charge_pay_time, "
@@ -359,6 +359,7 @@ public class RegistrationDao {
         r.setPatientName(rs.getString("patient_name"));
         r.setPatientGender(rs.getString("patient_gender"));
         r.setPatientPhone(rs.getString("patient_phone"));
+        r.setDoctorId(rs.getInt("doctor_id"));
         r.setDoctorName(rs.getString("doctor_name"));
         r.setDeptName(rs.getString("dept_name"));
         r.setWorkDate(DBUtil.toLocalDate(rs, "work_date"));

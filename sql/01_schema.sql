@@ -105,9 +105,11 @@ CREATE TABLE public.sys_user (
     user_id SERIAL PRIMARY KEY,
     username VARCHAR(30) NOT NULL UNIQUE,
     pwd_hash VARCHAR(100) NOT NULL,
-    role VARCHAR(20) NOT NULL CHECK (role IN ('挂号员', '医生', '管理员')),
+    role VARCHAR(20) NOT NULL CHECK (role IN ('挂号员', '医生', '管理员', '患者')),
     doctor_id INT REFERENCES public.doctor (doctor_id),
-    status VARCHAR(20) DEFAULT '启用' CHECK (status IN ('启用', '停用'))
+    patient_id INT UNIQUE REFERENCES public.patient (patient_id),
+    status VARCHAR(20) DEFAULT '启用' CHECK (status IN ('启用', '停用')),
+    CONSTRAINT ck_user_patient CHECK ((role = '患者' AND patient_id IS NOT NULL AND doctor_id IS NULL) OR (role <> '患者' AND patient_id IS NULL))
 );
 
 ALTER TABLE public.registration ADD CONSTRAINT fk_registration_operator

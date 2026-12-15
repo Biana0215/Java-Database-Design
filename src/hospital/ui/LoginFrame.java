@@ -12,25 +12,18 @@ import javax.swing.*;
 import java.awt.*;
 import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.ExecutionException;
 
 /**
  * 现代蓝白通透登录窗口：
- * 左侧 3D 毛玻璃医疗视觉主图 + 右侧高留白表单 + 分段胶囊双库切换器 + 钴蓝渐变登录按钮。
+ * 左侧 3D 毛玻璃医疗视觉主图 + 右侧高留白表单 + 钴蓝渐变登录按钮。
  */
 public class LoginFrame extends JFrame {
     private final SysUserService userService = new SysUserService();
-    private final List<DBUtil.ConfigOption> configOptions = new ArrayList<>();
-    private final JPanel segmentBar = new JPanel(new GridLayout(1, 0, 4, 0));
-    private final List<JToggleButton> segmentButtons = new ArrayList<>();
-    private final JLabel dbBadge = new JLabel(" ");
     private final JTextField usernameField = new JTextField(16);
     private final JPasswordField passwordField = new JPasswordField(16);
     private final JButton loginButton = new GradientLoginButton("立即登录");
-    private final JButton registerButton = new JButton("申请注册账号");
-    private boolean populatingConfig;
+    private final JButton registerButton = new JButton("注册患者账号");
     private boolean loggingIn;
 
     public LoginFrame() {
@@ -52,7 +45,6 @@ public class LoginFrame extends JFrame {
         usernameField.addActionListener(e -> doLogin());
         passwordField.addActionListener(e -> doLogin());
 
-        loadConfigOptions();
         DBUtil.warmUpAsync();
         pack();
         setResizable(false);
@@ -79,7 +71,7 @@ public class LoginFrame extends JFrame {
                 g.dispose();
             }
         };
-        panel.setPreferredSize(new Dimension(448, 624));
+        panel.setPreferredSize(new Dimension(448, 568));
         panel.setBorder(BorderFactory.createEmptyBorder(36, 40, 32, 40));
 
         JPanel top = new JPanel();
@@ -91,7 +83,7 @@ public class LoginFrame extends JFrame {
         mark.setAlignmentX(0);
         mark.setBorder(BorderFactory.createEmptyBorder(0, -10, 0, 0));
         mark.add(new MainFrame.LogoMark(32));
-        mark.add(text("智慧门诊工作站", 15, true, Color.WHITE));
+        mark.add(text("智慧门诊", 15, true, Color.WHITE));
         top.add(mark);
         top.add(Box.createVerticalStrut(30));
 
@@ -100,7 +92,7 @@ public class LoginFrame extends JFrame {
         top.add(title);
         top.add(Box.createVerticalStrut(8));
 
-        JLabel sub = text("预约挂号  ·  收费结算  ·  医生接诊", 14, false, new Color(0xDBEAFE));
+        JLabel sub = text("预约挂号  ·  诊间服务  ·  门诊结算", 14, false, new Color(0xDBEAFE));
         sub.setAlignmentX(0);
         top.add(sub);
         panel.add(top, BorderLayout.NORTH);
@@ -120,7 +112,7 @@ public class LoginFrame extends JFrame {
         };
         footPill.setOpaque(false);
         footPill.setBorder(BorderFactory.createEmptyBorder(4, 10, 4, 10));
-        footPill.add(text("openGauss / MySQL 双库强一致  ·  高并发零超卖", 12, false, new Color(0xEFF6FF)));
+        footPill.add(text("按科室选号  ·  查看预约  ·  自助退号", 12, false, new Color(0xEFF6FF)));
         panel.add(footPill, BorderLayout.SOUTH);
 
         return panel;
@@ -129,7 +121,7 @@ public class LoginFrame extends JFrame {
     private JPanel form() {
         JPanel page = new JPanel(new GridBagLayout());
         page.setBackground(UiTheme.SURFACE);
-        page.setPreferredSize(new Dimension(524, 624));
+        page.setPreferredSize(new Dimension(524, 568));
 
         JPanel body = new JPanel(new GridBagLayout());
         body.setOpaque(false);
@@ -141,37 +133,9 @@ public class LoginFrame extends JFrame {
         c.insets = new Insets(0, 0, 4, 0);
         body.add(text("欢迎登录", 28, true, UiTheme.TEXT_PRIMARY), c);
         c.insets = new Insets(0, 0, 24, 0);
-        body.add(text("请选择数据源并使用已启用的院内账号登录", 13, false, UiTheme.TEXT_MUTED), c);
+        body.add(text("请使用患者账号或院内工作账号登录", 13, false, UiTheme.TEXT_MUTED), c);
 
-        // 现代分段胶囊双库切换器
-        c.insets = new Insets(0, 0, 6, 0);
-        body.add(text("数据源切换", 12, true, UiTheme.TEXT_MUTED), c);
-
-        JPanel segWrap = new JPanel(new BorderLayout()) {
-            @Override
-            protected void paintComponent(Graphics graphics) {
-                Graphics2D g = (Graphics2D) graphics.create();
-                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                g.setColor(UiTheme.surfaceTint());
-                g.fillRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 12, 12);
-                g.setColor(UiTheme.borderColor());
-                g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 12, 12);
-                g.dispose();
-            }
-        };
-        segWrap.setOpaque(false);
-        segWrap.setBorder(BorderFactory.createEmptyBorder(4, 4, 4, 4));
-        segmentBar.setOpaque(false);
-        segWrap.add(segmentBar, BorderLayout.CENTER);
-        segWrap.setPreferredSize(new Dimension(356, 42));
-        c.insets = new Insets(0, 0, 6, 0);
-        body.add(segWrap, c);
-
-        dbBadge.setFont(UiTheme.font(Font.PLAIN, 12));
-        c.insets = new Insets(0, 2, 18, 0);
-        body.add(dbBadge, c);
-
-        usernameField.putClientProperty("JTextField.placeholderText", "请输入用户名（如 admin / guahao / doctor1）");
+        usernameField.putClientProperty("JTextField.placeholderText", "请输入用户名");
         passwordField.putClientProperty("JTextField.placeholderText", "请输入登录密码");
         for (JTextField input : new JTextField[]{usernameField, passwordField}) {
             boolean password = input == passwordField;
@@ -194,7 +158,7 @@ public class LoginFrame extends JFrame {
 
         JPanel footer = new JPanel(new FlowLayout(FlowLayout.CENTER, 4, 0));
         footer.setOpaque(false);
-        footer.add(text("还没有院内账号？", 13, false, UiTheme.TEXT_MUTED));
+        footer.add(text("首次就诊？", 13, false, UiTheme.TEXT_MUTED));
         registerButton.setForeground(UiTheme.PRIMARY);
         registerButton.setFont(UiTheme.titleFont(13, true));
         registerButton.setContentAreaFilled(false);
@@ -204,76 +168,8 @@ public class LoginFrame extends JFrame {
         c.insets = new Insets(0, 0, 14, 0);
         body.add(footer, c);
 
-        JLabel demoHint = UiTheme.pill("演示账号：admin / guahao / doctor1  ·  初始密码 123456",
-                UiTheme.TEXT_MUTED, new Color(0xF1F5F9));
-        demoHint.setHorizontalAlignment(SwingConstants.CENTER);
-        c.insets = new Insets(0, 0, 0, 0);
-        body.add(demoHint, c);
-
         page.add(body);
         return page;
-    }
-
-    private void loadConfigOptions() {
-        populatingConfig = true;
-        try {
-            configOptions.clear();
-            segmentButtons.clear();
-            segmentBar.removeAll();
-            List<DBUtil.ConfigOption> options = DBUtil.listAvailableConfigs();
-            String activeFile = DBUtil.activeConfigFileName();
-            ButtonGroup group = new ButtonGroup();
-            for (DBUtil.ConfigOption opt : options) {
-                configOptions.add(opt);
-                String label = opt.toString();
-                if (label.contains("openGauss")) label = "openGauss（共享）";
-                else if (label.contains("MySQL")) label = "MySQL 8.4";
-                SegmentPill btn = new SegmentPill(label);
-                boolean active = opt.path() != null && opt.path().getFileName().toString().equalsIgnoreCase(activeFile);
-                btn.setSelected(active);
-                btn.addActionListener(e -> onConfigSelected(opt));
-                group.add(btn);
-                segmentButtons.add(btn);
-                segmentBar.add(btn);
-            }
-            if (segmentButtons.stream().noneMatch(AbstractButton::isSelected) && !segmentButtons.isEmpty()) {
-                segmentButtons.get(0).setSelected(true);
-            }
-            segmentBar.revalidate();
-            segmentBar.repaint();
-            refreshDbBadge();
-        } finally {
-            populatingConfig = false;
-        }
-    }
-
-    private void onConfigSelected(DBUtil.ConfigOption opt) {
-        if (populatingConfig || loggingIn || opt == null || opt.path() == null) return;
-        String targetName = opt.path().getFileName().toString();
-        if (targetName.equalsIgnoreCase(DBUtil.activeConfigFileName())) {
-            segmentBar.repaint();
-            return;
-        }
-        DBUtil.switchConfig(opt.path());
-        refreshDbBadge();
-        segmentBar.repaint();
-        DBUtil.warmUpAsync();
-    }
-
-    private void refreshDbBadge() {
-        DBUtil.TlsAssessment tls = DBUtil.activeTlsAssessment();
-        String full = DBUtil.activeDatabaseSummary();
-        String suffix = "（" + DBUtil.activeConfigFileName() + "）";
-        String compact = full.endsWith(suffix) ? full.substring(0, full.length() - suffix.length()) : full;
-        dbBadge.setText("● " + compact);
-        dbBadge.setToolTipText(full + " — " + tls.summary());
-        if (tls.verifiesServerIdentity()) {
-            dbBadge.setForeground(UiTheme.SUCCESS);
-        } else if (tls.encrypted()) {
-            dbBadge.setForeground(UiTheme.WARNING);
-        } else {
-            dbBadge.setForeground(UiTheme.DANGER);
-        }
     }
 
     private static JLabel text(String text, int size, boolean bold, Color color) {
@@ -335,51 +231,8 @@ public class LoginFrame extends JFrame {
         loginButton.setText(busy ? "正在连接并验证…" : "立即登录");
         loginButton.setEnabled(!busy);
         registerButton.setEnabled(!busy);
-        for (JToggleButton b : segmentButtons) b.setEnabled(!busy);
         usernameField.setEnabled(!busy);
         passwordField.setEnabled(!busy);
-    }
-
-    /** Apple 风格分段胶囊切换按钮（纯自绘文字，不在 paintComponent 内改属性避免重绘抖动）。 */
-    private static final class SegmentPill extends JToggleButton {
-        private boolean hover;
-
-        SegmentPill(String text) {
-            super(text);
-            setContentAreaFilled(false);
-            setBorderPainted(false);
-            setFocusPainted(false);
-            setOpaque(false);
-            setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-            setFont(UiTheme.titleFont(12, true));
-            addMouseListener(new java.awt.event.MouseAdapter() {
-                @Override public void mouseEntered(java.awt.event.MouseEvent e) { hover = true; repaint(); }
-                @Override public void mouseExited(java.awt.event.MouseEvent e) { hover = false; repaint(); }
-            });
-        }
-
-        @Override
-        protected void paintComponent(Graphics graphics) {
-            Graphics2D g = (Graphics2D) graphics.create();
-            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-            int w = getWidth(), h = getHeight();
-            if (isSelected()) {
-                g.setColor(UiTheme.surface());
-                g.fill(new RoundRectangle2D.Double(0, 0, w, h, 10, 10));
-                g.setColor(UiTheme.borderColor());
-                g.draw(new RoundRectangle2D.Double(0, 0, w - 1, h - 1, 10, 10));
-            } else if (hover) {
-                g.setColor(new Color(37, 99, 235, 14));
-                g.fill(new RoundRectangle2D.Double(0, 0, w, h, 10, 10));
-            }
-            g.setFont(getFont());
-            g.setColor(isSelected() ? UiTheme.PRIMARY : (hover ? UiTheme.textPrimary() : UiTheme.textMuted()));
-            FontMetrics fm = g.getFontMetrics();
-            String label = getText() == null ? "" : getText();
-            g.drawString(label, (w - fm.stringWidth(label)) / 2, (h + fm.getAscent() - fm.getDescent()) / 2);
-            g.dispose();
-        }
     }
 
     /** 钴蓝渐变主登录按钮。 */

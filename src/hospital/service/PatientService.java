@@ -70,6 +70,30 @@ public class PatientService {
         }
     }
 
+    public Patient getOwn(int userId) {
+        try (Connection conn = DBUtil.getConnection()) {
+            int patientId = AuthGuard.requirePatient(conn, userId).getPatientId();
+            Patient patient = patientDao.findById(conn, patientId);
+            if (patient == null) throw new BusinessException("关联的患者档案不存在，请联系管理员");
+            return patient;
+        } catch (SQLException e) {
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询本人档案", e), e);
+        }
+    }
+
+    static void validateRegistrationProfile(Patient p) {
+        if (p == null) throw new BusinessException("请填写就诊人资料");
+        PatientService service = new PatientService();
+        p.setPatientName(service.requireText(p.getPatientName(), "就诊人姓名不能为空"));
+        p.setGender(service.normalizeGender(p.getGender()));
+        p.setIdCard(service.trimToNull(p.getIdCard()));
+        p.setPhone(service.requireText(p.getPhone(), "联系电话不能为空"));
+        p.setAddress(service.trimToNull(p.getAddress()));
+        service.validateBirthDate(p.getBirthDate());
+        service.validateLengths(p.getPatientName(), p.getIdCard(), p.getPhone(), p.getAddress());
+        p.setCreateTime(LocalDateTime.now());
+    }
+
     public int create(Patient p) {
         return createInternal(p, null);
     }

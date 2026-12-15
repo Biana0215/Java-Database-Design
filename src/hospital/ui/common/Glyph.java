@@ -47,7 +47,7 @@ public record Glyph(String key, int size) implements Icon {
                 if(key.equals("排班查询")){g.drawOval(9,12,5,5);path(g,14,17,16,19);}
                 else {path(g,8,15,10,17,15,13);}
             }
-            case "挂号", "今日挂号", "就诊确认" -> {
+            case "挂号", "预约挂号", "门诊接诊", "我的挂号" -> {
                 g.drawRoundRect(4,5,16,17,4,4);
                 g.drawRoundRect(8,2,8,3,2,2);
                 if(key.equals("就诊确认")) path(g,8,13,11,16,16,10);
@@ -62,7 +62,7 @@ public record Glyph(String key, int size) implements Icon {
             case "日结汇总", "收入统计" -> {
                 g.drawOval(3,3,18,18);path(g,8,8,12,12,16,8);path(g,12,12,12,17);path(g,9,12,15,12);path(g,9,15,15,15);
             }
-            case "挂号量统计" -> {path(g,3,3,3,21,22,21);path(g,8,16,8,12);path(g,13,16,13,6);path(g,18,16,18,9);}
+            case "挂号量统计", "统计报表" -> {path(g,3,3,3,21,22,21);path(g,8,16,8,12);path(g,13,16,13,6);path(g,18,16,18,9);}
             case "号源使用率" -> {g.drawArc(3,4,17,17,90,270);path(g,11.5,4,11.5,12.5,20,12.5);g.drawArc(6,2,16,16,0,90);path(g,14,2,14,10,22,10);}
             case "修改密码" -> {g.drawRoundRect(4,10,16,11,4,4);g.drawArc(7,2,10,11,0,180);path(g,7,8,7,10);path(g,17,8,17,10);path(g,12,14,12,17);}
             case "数据库配置" -> {g.drawOval(4,3,16,6);g.drawArc(4,9,16,6,180,180);g.drawArc(4,15,16,6,180,180);path(g,4,6,4,18);path(g,20,6,20,18);}

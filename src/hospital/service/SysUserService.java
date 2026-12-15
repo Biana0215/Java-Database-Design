@@ -1,8 +1,10 @@
 package hospital.service;
 
 import hospital.dao.DoctorDao;
+import hospital.dao.PatientDao;
 import hospital.dao.SysUserDao;
 import hospital.entity.PageResult;
+import hospital.entity.Patient;
 import hospital.entity.SysUser;
 import hospital.util.DBUtil;
 
@@ -42,15 +44,67 @@ public class SysUserService {
         }
     }
 
-    /** 自助注册仅生成停用状态的挂号员账号，经管理员核实启用后才能登录。 */
-    public void register(String username, String password, String confirmation) {
+    /** 患者档案与账号在同一事务创建，任何失败均整体回滚。 */
+    public int register(String username, String password, String confirmation, Patient patient) {
         String name = requireUsername(username);
+        if ("admin".equalsIgnoreCase(name)) throw new BusinessException("admin 为系统保留账号");
         requireNewPassword(password, confirmation);
-        SysUser applicant = new SysUser();
-        applicant.setUsername(name);
-        applicant.setRole("挂号员");
-        applicant.setStatus("停用");
-        createInternal(applicant, password, null, true);
+        PatientService.validateRegistrationProfile(patient);
+        try {
+            return DBUtil.inTransaction(conn -> {
+                requirePatientSchema(conn);
+                if (userDao.findByUsername(conn, name) != null) throw new BusinessException("该用户名已存在");
+                PatientDao patients = new PatientDao();
+                if (patient.getIdCard() != null && patients.findByIdCard(conn, patient.getIdCard()) != null) {
+                    throw new BusinessException("该证件号已建档，请联系管理员核验身份后关联账号");
+                }
+                int patientId = patients.insert(conn, patient);
+                if (patientId <= 0) throw new SQLException("未取回患者编号");
+                SysUser user = new SysUser(0, name, sha256(password), "患者", null, "启用");
+                user.setPatientId(patientId);
+                int userId = userDao.insert(conn, user);
+                if (userId <= 0) throw new SQLException("未取回用户编号");
+                return userId;
+            });
+        } catch (SQLException e) {
+            if (DBUtil.isUniqueViolation(e)) throw new BusinessException("用户名或证件号已存在，请核对后重试", e);
+            throw new BusinessException(DBUtil.friendlySqlMessage("注册患者账号", e), e);
+        }
+    }
+
+    private void requirePatientSchema(Connection conn) throws SQLException {
+        if (!userDao.supportsPatientAccounts(conn)) {
+            throw new BusinessException("数据库尚未升级患者账号结构，请先执行 sql/07_upgrade_patient_accounts 对应数据库的脚本");
+        }
+    }
+
+    /** 管理员核验身份后，设置角色及唯一关联档案。 */
+    public void changeRole(int userId, String role, Integer doctorId, Integer patientId, int operatorId) {
+        String checkedRole = requireRole(role);
+        Integer doctor = "医生".equals(checkedRole) ? doctorId : null;
+        Integer patient = "患者".equals(checkedRole) ? patientId : null;
+        try {
+            DBUtil.inTransactionVoid(conn -> {
+                AuthGuard.requireAdmin(conn, operatorId);
+                requirePatientSchema(conn);
+                SysUser target = userDao.findById(conn, userId);
+                if (target == null) throw new BusinessException("用户不存在");
+                if ("admin".equalsIgnoreCase(target.getUsername())) throw new BusinessException("内置 admin 的角色不可修改");
+                if (userId == operatorId) throw new BusinessException("不能修改当前登录账号的角色，请使用其他管理员账号操作");
+                if ("医生".equals(checkedRole) && (doctor == null || doctor <= 0 || doctorDao.findById(conn, doctor) == null)) {
+                    throw new BusinessException("医生角色必须关联有效医生编号");
+                }
+                if ("患者".equals(checkedRole)) requirePatientProfile(conn, patient);
+                if ("管理员".equals(target.getRole()) && "启用".equals(target.getStatus())
+                        && !"管理员".equals(checkedRole) && userDao.countEnabledAdmins(conn) <= 1) {
+                    throw new BusinessException("至少保留一个启用的管理员");
+                }
+                if (!userDao.updateRole(conn, userId, checkedRole, doctor, patient)) throw new BusinessException("角色修改失败，请刷新后重试");
+            });
+        } catch (SQLException e) {
+            if (DBUtil.isUniqueViolation(e)) throw new BusinessException("该患者档案已关联其他账号", e);
+            throw new BusinessException(DBUtil.friendlySqlMessage("修改账号角色", e), e);
+        }
     }
 
     public void changePassword(int userId, String current, String password, String confirmation) {
@@ -96,15 +150,13 @@ public class SysUserService {
         }
     }
 
-    public int create(SysUser user, String rawPassword) {
-        return createInternal(user, rawPassword, null, false);
+    private void requirePatientProfile(Connection conn, Integer id) throws SQLException {
+        if (id == null || id <= 0 || new PatientDao().findById(conn, id) == null) {
+            throw new BusinessException("患者角色必须关联已核验的有效患者编号");
+        }
     }
 
     public int create(SysUser user, String rawPassword, int operatorId) {
-        return createInternal(user, rawPassword, operatorId, false);
-    }
-
-    private int createInternal(SysUser user, String rawPassword, Integer operatorId, boolean selfRegister) {
         if (user == null) {
             throw new BusinessException("用户信息不能为空");
         }
@@ -113,10 +165,10 @@ public class SysUserService {
             throw new BusinessException("admin 为系统保留账号，不能重复注册或占用");
         }
         requireStrongEnoughPassword(rawPassword);
-        String role = selfRegister ? "挂号员" : requireRole(user.getRole());
-        String status = selfRegister ? "停用"
-                : (user.getStatus() == null || user.getStatus().trim().isEmpty()
+        String role = requireRole(user.getRole());
+        String status = (user.getStatus() == null || user.getStatus().trim().isEmpty()
                 ? "启用" : requireStatus(user.getStatus()));
+        Integer patientId = "患者".equals(role) ? user.getPatientId() : null;
         Integer doctorId = "医生".equals(role) ? user.getDoctorId() : null;
         if ("医生".equals(role) && (doctorId == null || doctorId <= 0)) {
             throw new BusinessException("医生角色必须关联一位具体医生");
@@ -126,12 +178,15 @@ public class SysUserService {
         user.setRole(role);
         user.setStatus(status);
         user.setDoctorId(doctorId);
+        user.setPatientId(patientId);
         user.setPwdHash(sha256(rawPassword));
 
         try {
             int userId = DBUtil.inTransaction(conn -> {
-                if (operatorId != null) {
-                    AuthGuard.requireAdmin(conn, operatorId);
+                AuthGuard.requireAdmin(conn, operatorId);
+                if ("患者".equals(role)) {
+                    requirePatientSchema(conn);
+                    requirePatientProfile(conn, patientId);
                 }
                 if (doctorId != null && doctorDao.findById(conn, doctorId) == null) {
                     throw new BusinessException("关联的医生不存在");
@@ -149,30 +204,22 @@ public class SysUserService {
             throw e;
         } catch (SQLException e) {
             if (DBUtil.isUniqueViolation(e)) {
-                throw new BusinessException("该用户名已存在", e);
+                throw new BusinessException("该用户名已存在或患者档案已关联其他账号", e);
             }
             throw new BusinessException(DBUtil.friendlySqlMessage("新增用户", e), e);
+        } finally {
+            user.setPwdHash(null);
         }
     }
 
-    public void rename(int userId, String username) {
-        renameInternal(userId, username, null);
-    }
-
     public void rename(int userId, String username, int operatorId) {
-        renameInternal(userId, username, operatorId);
-    }
-
-    private void renameInternal(int userId, String username, Integer operatorId) {
         if (userId <= 0) {
             throw new BusinessException("用户编号非法：" + userId);
         }
         String updated = requireUsername(username);
         try {
             DBUtil.inTransactionVoid(conn -> {
-                if (operatorId != null) {
-                    AuthGuard.requireAdmin(conn, operatorId);
-                }
+                AuthGuard.requireAdmin(conn, operatorId);
                 SysUser target = userDao.findById(conn, userId);
                 if (target == null) {
                     throw new BusinessException("用户不存在");
@@ -194,24 +241,14 @@ public class SysUserService {
         }
     }
 
-    public void changeStatus(int userId, String status) {
-        changeStatusInternal(userId, status, null);
-    }
-
     public void changeStatus(int userId, String status, int operatorId) {
-        changeStatusInternal(userId, status, operatorId);
-    }
-
-    private void changeStatusInternal(int userId, String status, Integer operatorId) {
         if (userId <= 0) {
             throw new BusinessException("用户编号非法：" + userId);
         }
         String value = requireStatus(status);
         try {
             DBUtil.inTransactionVoid(conn -> {
-                if (operatorId != null) {
-                    AuthGuard.requireAdmin(conn, operatorId);
-                }
+                AuthGuard.requireAdmin(conn, operatorId);
                 SysUser target = userDao.findById(conn, userId);
                 if (target == null) {
                     throw new BusinessException("用户不存在");
@@ -220,7 +257,7 @@ public class SysUserService {
                     if ("admin".equalsIgnoreCase(target.getUsername())) {
                         throw new BusinessException("内置 admin 管理员账号不可停用");
                     }
-                    if (operatorId != null && operatorId == userId) {
+                    if (operatorId == userId) {
                         throw new BusinessException("不能停用当前正在登录的本人账号");
                     }
                     if ("管理员".equals(target.getRole()) && "启用".equals(target.getStatus())
@@ -239,15 +276,7 @@ public class SysUserService {
         }
     }
 
-    public void resetPassword(int userId, String rawPassword) {
-        resetPasswordInternal(userId, rawPassword, null);
-    }
-
     public void resetPassword(int userId, String rawPassword, int operatorId) {
-        resetPasswordInternal(userId, rawPassword, operatorId);
-    }
-
-    private void resetPasswordInternal(int userId, String rawPassword, Integer operatorId) {
         if (userId <= 0) {
             throw new BusinessException("用户编号非法：" + userId);
         }
@@ -256,11 +285,11 @@ public class SysUserService {
 
         try {
             DBUtil.inTransactionVoid(conn -> {
-                if (operatorId != null) {
-                    AuthGuard.requireAdmin(conn, operatorId);
-                }
-                if (userDao.findById(conn, userId) == null) {
-                    throw new BusinessException("用户不存在");
+                AuthGuard.requireAdmin(conn, operatorId);
+                SysUser target = userDao.findById(conn, userId);
+                if (target == null) throw new BusinessException("用户不存在");
+                if (userId == operatorId || "admin".equalsIgnoreCase(target.getUsername())) {
+                    throw new BusinessException("当前账号和内置 admin 只能通过「修改密码」验证原密码后改密");
                 }
                 if (!userDao.updatePassword(conn, userId, hash)) {
                     throw new BusinessException("密码重置失败，请刷新后重试");
@@ -322,7 +351,7 @@ public class SysUserService {
         if (value.isEmpty()) {
             throw new BusinessException("用户角色不能为空");
         }
-        if (!"挂号员".equals(value) && !"医生".equals(value) && !"管理员".equals(value)) {
+        if (!"挂号员".equals(value) && !"医生".equals(value) && !"管理员".equals(value) && !"患者".equals(value)) {
             throw new BusinessException("角色值非法：" + value);
         }
         return value;

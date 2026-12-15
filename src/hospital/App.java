@@ -9,7 +9,7 @@ import javax.swing.JFrame;
 import javax.swing.SwingUtilities;
 
 /**
- * 纯 Swing 桌面版入口：启用 FlatMac 现代主题与一体化窗口标题栏，支持运行期一键切换浅色/暗黑模式。
+ * 纯 Swing 桌面版入口：启用 FlatMac 浅色主题与一体化窗口标题栏。
  */
 public class App {
 

@@ -22,7 +22,6 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
@@ -35,7 +34,7 @@ import java.util.regex.Pattern;
 /**
  * 双库（openGauss / MySQL 8.4）数据库工具类：
  * 1. 内置轻量线程安全连接池，消除远端数据库反复 TCP + TLS 握手导致的界面卡顿；
- * 2. 支持登录前切换配置文件（db.properties / db-mysql.properties）与网卡绑定路由；
+ * 2. 启动时加载本机数据库配置，支持网卡绑定路由；
  * 3. 提供统一双库主键返回、LIKE 转义、唯一冲突/并发冲突/网络异常识别及事务模板；
  * 4. 严格保护敏感配置：所有对外摘要与错误提示不输出密码或明文凭据。
  */
@@ -78,13 +77,6 @@ public final class DBUtil {
         R apply(T value) throws SQLException;
     }
 
-    public record ConfigOption(Path path, String displayName, String engine, String tlsLabel) {
-        @Override
-        public String toString() {
-            return displayName;
-        }
-    }
-
     public record TlsAssessment(String level, String summary, boolean verifiesServerIdentity, boolean encrypted) {
     }
 
@@ -95,7 +87,7 @@ public final class DBUtil {
     }
 
     /**
-     * 重新加载指定配置文件并清空旧连接池。仅应在未登录（登录页切换）或测试环境调用。
+     * 独立验收工具使用，重新加载指定配置并清空旧连接池。客户端的配置改动重启后生效。
      */
     public static void switchConfig(Path path) {
         if (path == null) {
@@ -147,59 +139,6 @@ public final class DBUtil {
         }
     }
 
-    /**
-     * 扫描当前工作目录下可用的配置文件（排除模板文件），供登录页切换 openGauss / MySQL。
-     */
-    public static List<ConfigOption> listAvailableConfigs() {
-        List<ConfigOption> options = new ArrayList<>();
-        Path cwd = Path.of("").toAbsolutePath();
-        try (var stream = Files.list(cwd)) {
-            List<Path> candidates = stream
-                    .filter(Files::isRegularFile)
-                    .filter(p -> {
-                        String name = p.getFileName().toString().toLowerCase(Locale.ROOT);
-                        return (name.equals("db.properties") || (name.startsWith("db-") && name.endsWith(".properties")))
-                                && !name.contains("template") && !name.contains("example");
-                    })
-                    .sorted(Comparator.comparing(p -> {
-                        String n = p.getFileName().toString().toLowerCase(Locale.ROOT);
-                        return n.equals("db.properties") ? "0" : n;
-                    }))
-                    .toList();
-            for (Path p : candidates) {
-                options.add(describeConfigFile(p));
-            }
-        } catch (IOException ignored) {
-            // 扫描失败时退回当前配置
-        }
-        Path current = configPath;
-        if (current != null && Files.isRegularFile(current)) {
-            Path absCurrent = current.toAbsolutePath().normalize();
-            boolean present = options.stream()
-                    .anyMatch(o -> o.path().toAbsolutePath().normalize().equals(absCurrent));
-            if (!present) {
-                options.add(0, describeConfigFile(current));
-            }
-        }
-        return options;
-    }
-
-    private static ConfigOption describeConfigFile(Path p) {
-        String fileName = p.getFileName().toString();
-        String engine = "未知引擎";
-        String tlsLabel = "未检测";
-        try {
-            Properties props = readConfigFile(p);
-            String url = props.getProperty("url", "").trim();
-            engine = detectEngineName(url);
-            tlsLabel = assessTls(url).level();
-        } catch (Exception ignored) {
-            engine = "配置待检查";
-        }
-        String label = engine + "（" + fileName + "）";
-        return new ConfigOption(p, label, engine, tlsLabel);
-    }
-
     public static Path activeConfigPath() {
         return configPath;
     }
@@ -210,7 +149,7 @@ public final class DBUtil {
     }
 
     /**
-     * 安全摘要（不含主机 IP、用户名或密码），用于登录页和主窗口状态栏展示。
+     * 安全摘要（不含主机 IP、用户名或密码），用于内置 admin 的主窗口状态栏展示。
      */
     public static String activeDatabaseSummary() {
         Properties props = config;

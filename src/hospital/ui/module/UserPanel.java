@@ -4,6 +4,7 @@ import hospital.entity.Doctor;
 import hospital.entity.PageResult;
 import hospital.entity.SysUser;
 import hospital.service.DoctorService;
+import hospital.service.PatientService;
 import hospital.service.SysUserService;
 import hospital.ui.Session;
 import hospital.ui.common.AsyncRunner;
@@ -40,9 +41,9 @@ import java.util.List;
  */
 public class UserPanel extends JPanel {
 
-    private static final String[] COLUMNS = {"编号", "用户名", "角色", "关联医生", "状态"};
-    private static final String[] ROLES = {"挂号员", "医生", "管理员"};
-    private static final String[] ROLE_FILTER = {"全部角色", "管理员", "挂号员", "医生"};
+    private static final String[] COLUMNS = {"编号", "用户名", "角色", "关联档案", "状态"};
+    private static final String[] ROLES = {"患者", "医生", "管理员", "院内代办"};
+    private static final String[] ROLE_FILTER = {"全部角色", "患者", "医生", "管理员", "院内代办"};
     private static final String[] STATUS_FILTER = {"全部状态", "启用", "停用"};
     private static final String ROLE_DOCTOR = "医生";
     private static final String STATUS_ENABLED = "启用";
@@ -57,6 +58,7 @@ public class UserPanel extends JPanel {
     private final JComboBox<String> roleCombo = new JComboBox<>(ROLE_FILTER);
     private final JComboBox<String> statusCombo = new JComboBox<>(STATUS_FILTER);
     private final JTable table = TableUtil.createReadOnlyTable(COLUMNS);
+    private final JButton roleButton = new JButton("修改角色");
     private final JButton renameButton = new JButton("修改用户名");
     private final JButton addButton = new JButton("新增用户");
     private final JButton toggleButton = new JButton("启用/停用");
@@ -112,7 +114,7 @@ public class UserPanel extends JPanel {
 
     private JScrollPane buildTableArea() {
         JScrollPane scrollPane = new JScrollPane(table);
-        scrollPane.setBorder(UiTheme.tableTitle("账号列表（自助注册的挂号员默认为停用，核实后请启用）"));
+        scrollPane.setBorder(UiTheme.tableTitle("账号列表 · 患者账号仅可关联本人的就诊档案"));
         return scrollPane;
     }
 
@@ -124,6 +126,7 @@ public class UserPanel extends JPanel {
         JPanel bar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 4));
         bar.add(addButton);
         bar.add(renameButton);
+        bar.add(roleButton);
         bar.add(toggleButton);
         bar.add(resetButton);
         bar.add(refreshButton);
@@ -164,7 +167,11 @@ public class UserPanel extends JPanel {
             paginationBar.resetToFirstPage();
             loadPage(1, paginationBar.getPageSize());
         });
-        addButton.addActionListener(e -> openCreateDialog());
+        addButton.addActionListener(e -> openAccountDialog(null));
+        roleButton.addActionListener(e -> {
+            SysUser target = selectedUser();
+            if (target != null) openAccountDialog(target);
+        });
         renameButton.addActionListener(e -> rename());
         toggleButton.addActionListener(e -> toggleStatus());
         resetButton.addActionListener(e -> resetPassword());
@@ -173,7 +180,7 @@ public class UserPanel extends JPanel {
 
     private void loadPage(int page, int pageSize) {
         String keyword = keywordField.getText();
-        String role = roleCombo.getSelectedIndex() == 0 ? null : (String) roleCombo.getSelectedItem();
+        String role = roleCombo.getSelectedIndex() == 0 ? null : roleCode((String) roleCombo.getSelectedItem());
         String status = statusCombo.getSelectedIndex() == 0 ? null : (String) statusCombo.getSelectedItem();
         loader.load(this,
                 () -> {
@@ -197,8 +204,9 @@ public class UserPanel extends JPanel {
             data.add(new Object[]{
                     user.getUserId(),
                     value(user.getUsername()),
-                    value(user.getRole()),
-                    value(user.getDoctorName()).isEmpty() ? NONE : user.getDoctorName(),
+                    roleText(user.getRole()),
+                    user.getPatientId() != null ? "患者 #" + user.getPatientId()
+                            : value(user.getDoctorName()).isEmpty() ? NONE : user.getDoctorName(),
                     value(user.getStatus())
             });
         }
@@ -208,8 +216,16 @@ public class UserPanel extends JPanel {
         updateButtons();
     }
 
-    private void openCreateDialog() {
-        UserCreateDialog dialog = new UserCreateDialog(this);
+    private static String roleText(String role) {
+        return "挂号员".equals(role) ? "院内代办" : role;
+    }
+
+    private static String roleCode(String label) {
+        return "院内代办".equals(label) ? "挂号员" : label;
+    }
+
+    private void openAccountDialog(SysUser target) {
+        AccountEditor dialog = new AccountEditor(this, target);
         dialog.setVisible(true);
         if (dialog.isConfirmed()) {
             loadPage(paginationBar.getCurrentPage(), paginationBar.getPageSize());
@@ -236,7 +252,7 @@ public class UserPanel extends JPanel {
         }, updated -> {
             UiUtil.info(this, "用户名已修改为：" + updated);
             loadPage(paginationBar.getCurrentPage(), paginationBar.getPageSize());
-        }, addButton, renameButton, toggleButton, resetButton, refreshButton);
+        }, addButton, renameButton, roleButton, toggleButton, resetButton, refreshButton);
     }
 
     private void toggleStatus() {
@@ -263,7 +279,7 @@ public class UserPanel extends JPanel {
         }, st -> {
             UiUtil.info(this, "账号已" + st);
             loadPage(paginationBar.getCurrentPage(), paginationBar.getPageSize());
-        }, addButton, renameButton, toggleButton, resetButton, refreshButton);
+        }, addButton, renameButton, roleButton, toggleButton, resetButton, refreshButton);
     }
 
     private void resetPassword() {
@@ -305,7 +321,7 @@ public class UserPanel extends JPanel {
                 userService.resetPassword(user.getUserId(), first, operatorId);
                 return Boolean.TRUE;
             }, ignored -> UiUtil.info(this, "密码已重置"),
-                    addButton, renameButton, toggleButton, resetButton, refreshButton);
+                    addButton, renameButton, roleButton, toggleButton, resetButton, refreshButton);
             return;
         }
     }
@@ -315,9 +331,10 @@ public class UserPanel extends JPanel {
         boolean selected = user != null;
         boolean isBuiltInAdmin = selected && "admin".equalsIgnoreCase(user.getUsername());
         boolean isSelf = selected && user.getUserId() == currentUserId();
+        roleButton.setEnabled(selected && !isBuiltInAdmin && !isSelf);
         renameButton.setEnabled(selected && !isBuiltInAdmin);
         toggleButton.setEnabled(selected && !isBuiltInAdmin && !isSelf);
-        resetButton.setEnabled(selected);
+        resetButton.setEnabled(selected && !isBuiltInAdmin && !isSelf);
         toggleButton.setText(selected
                 ? (STATUS_ENABLED.equals(user.getStatus()) ? "停用" : "启用")
                 : "启用/停用");
@@ -355,125 +372,139 @@ public class UserPanel extends JPanel {
         }
     }
 
-    private final class UserCreateDialog extends JDialog {
-
-        private final JTextField usernameField = new JTextField(16);
-        private final JPasswordField passwordField = new JPasswordField(16);
-        private final JComboBox<String> roleComboBox = new JComboBox<>(ROLES);
-        private final JComboBox<DoctorItem> doctorComboBox = new JComboBox<>();
-        private final JLabel statusLabel = new JLabel(" ");
-        private final JButton okButton = new JButton("确定");
-        private final JButton cancelButton = new JButton("取消");
+    private final class AccountEditor extends JDialog {
+        private final SysUser target;
+        private final int operatorId = currentUserId();
+        private final JTextField username = new JTextField(16);
+        private final JPasswordField password = new JPasswordField(16);
+        private final JComboBox<String> roles = new JComboBox<>(ROLES);
+        private final JComboBox<DoctorItem> doctors = new JComboBox<>();
+        private final JTextField patientNumber = new JTextField(16);
+        private final JLabel hint = new JLabel(" ");
+        private final JButton ok = new JButton("保存");
+        private final JButton cancel = new JButton("取消");
         private boolean confirmed;
+        private boolean loadingDoctors;
 
-        private UserCreateDialog(Component parent) {
-            super(SwingUtilities.getWindowAncestor(parent), "新增用户", ModalityType.APPLICATION_MODAL);
-            initUi(parent);
-            loadDoctorsAsync();
-        }
-
-        private boolean isConfirmed() {
-            return confirmed;
-        }
-
-        private void initUi(Component parent) {
-            setLayout(new BorderLayout(0, 6));
+        AccountEditor(Component parent, SysUser target) {
+            super(SwingUtilities.getWindowAncestor(parent), target == null ? "新增用户" : "修改角色", ModalityType.APPLICATION_MODAL);
+            this.target = target;
+            setDefaultCloseOperation(DISPOSE_ON_CLOSE);
+            JPanel root = new JPanel(new BorderLayout(0, 12));
+            root.setBorder(BorderFactory.createEmptyBorder(18, 22, 16, 22));
+            setContentPane(root);
+            JPanel form = new JPanel(new GridLayout(0, 2, 10, 10));
+            form.add(new JLabel("用户名"));
+            form.add(username);
+            if (target == null) {
+                username.putClientProperty("JTextField.placeholderText", "最多 30 字节");
+                password.putClientProperty("JTextField.placeholderText", "至少 6 位");
+                form.add(new JLabel("初始密码"));
+                form.add(password);
+            } else {
+                username.setText(target.getUsername());
+                username.setEditable(false);
+                roles.setSelectedItem(roleText(target.getRole()));
+                if (target.getPatientId() != null) patientNumber.setText(target.getPatientId().toString());
+            }
+            form.add(new JLabel("账号角色"));
+            form.add(roles);
+            form.add(new JLabel("关联医生"));
+            form.add(doctors);
+            form.add(new JLabel("患者档案编号"));
+            patientNumber.putClientProperty("JTextField.placeholderText", "见「患者管理」中的编号");
+            form.add(patientNumber);
+            root.add(form, BorderLayout.NORTH);
+            hint.setForeground(UiTheme.TEXT_MUTED);
+            root.add(hint, BorderLayout.CENTER);
+            JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+            actions.add(cancel);
+            actions.add(ok);
+            ok.setBackground(UiTheme.PRIMARY);
+            ok.setForeground(Color.WHITE);
+            root.add(actions, BorderLayout.SOUTH);
+            getRootPane().setDefaultButton(ok);
+            cancel.addActionListener(e -> dispose());
+            ok.addActionListener(e -> onSave());
+            roles.addActionListener(e -> updateFields());
+            UiTheme.styleControls(root);
+            updateFields();
             setResizable(false);
-
-            JPanel form = new JPanel(new GridLayout(4, 2, 10, 10));
-            form.setBorder(BorderFactory.createEmptyBorder(16, 18, 6, 18));
-            usernameField.putClientProperty("JTextField.placeholderText", "最多 30 字节");
-            passwordField.putClientProperty("JTextField.placeholderText", "至少 6 位");
-            form.add(new JLabel("用户名："));
-            form.add(usernameField);
-            form.add(new JLabel("初始密码："));
-            form.add(passwordField);
-            form.add(new JLabel("角色："));
-            form.add(roleComboBox);
-            form.add(new JLabel("关联医生："));
-            form.add(doctorComboBox);
-
-            JPanel bottom = new JPanel(new BorderLayout());
-            bottom.setBorder(BorderFactory.createEmptyBorder(0, 18, 12, 18));
-            statusLabel.setForeground(UiTheme.TEXT_MUTED);
-            bottom.add(statusLabel, BorderLayout.WEST);
-
-            JPanel buttonBar = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
-            okButton.setBackground(UiTheme.PRIMARY);
-            okButton.setForeground(Color.WHITE);
-            okButton.addActionListener(e -> onCreate());
-            cancelButton.addActionListener(e -> dispose());
-            buttonBar.add(cancelButton);
-            buttonBar.add(okButton);
-            bottom.add(buttonBar, BorderLayout.EAST);
-
-            roleComboBox.addActionListener(e -> updateDoctorEnabled());
-            updateDoctorEnabled();
-
-            add(form, BorderLayout.CENTER);
-            add(bottom, BorderLayout.SOUTH);
-            getRootPane().setDefaultButton(okButton);
-            setSize(440, 285);
+            setSize(510, target == null ? 395 : 350);
             setLocationRelativeTo(parent);
         }
 
-        private void updateDoctorEnabled() {
-            boolean isDoctor = ROLE_DOCTOR.equals(roleComboBox.getSelectedItem());
-            doctorComboBox.setEnabled(isDoctor && doctorComboBox.getItemCount() > 0);
-        }
+        private boolean isConfirmed() { return confirmed; }
 
-        private void loadDoctorsAsync() {
-            AsyncRunner.run(this, statusLabel, "正在加载在职医生列表…", doctorService::listAll, doctors -> {
-                doctorComboBox.removeAllItems();
-                for (Doctor doctor : doctors) {
-                    if ("在职".equals(doctor.getStatus())) {
-                        doctorComboBox.addItem(new DoctorItem(doctor.getDoctorId(),
-                                value(doctor.getDoctorName()) + "（" + value(doctor.getDeptName()) + "·"
-                                        + value(doctor.getTitle()) + "）"));
+        private void updateFields() {
+            boolean doctor = ROLE_DOCTOR.equals(roles.getSelectedItem());
+            boolean patient = "患者".equals(roles.getSelectedItem());
+            doctors.setEnabled(doctor && doctors.getItemCount() > 0);
+            patientNumber.setEnabled(patient);
+            ok.setEnabled(!doctor || doctors.getItemCount() > 0);
+            hint.setText(patient ? "请先核验就诊人身份。一个档案仅可绑定一个患者账号。"
+                    : doctor ? "请选择该账号对应的在职医生。" : "切换后将解除原档案关联，历史记录保留。");
+            if (doctor && !loadingDoctors && doctors.getItemCount() == 0) {
+                loadingDoctors = true;
+                hint.setText("正在加载医生…");
+                AsyncRunner.run(this, hint, null, doctorService::listAll, list -> {
+                    for (Doctor d : list) {
+                        if (!"在职".equals(d.getStatus())) continue;
+                        DoctorItem item = new DoctorItem(d.getDoctorId(), d.getDoctorName() + " · " + d.getDeptName() + " #" + d.getDoctorId());
+                        doctors.addItem(item);
+                        if (target != null && Integer.valueOf(d.getDoctorId()).equals(target.getDoctorId())) doctors.setSelectedItem(item);
                     }
-                }
-                statusLabel.setText(" ");
-                updateDoctorEnabled();
-            }, okButton);
+                    if (ROLE_DOCTOR.equals(roles.getSelectedItem())) {
+                        if (doctors.getItemCount() > 0) updateFields();
+                        else hint.setText("暂无在职医生，请先维护医生资料。");
+                    }
+                }, () -> loadingDoctors = false);
+            }
         }
 
-        private void onCreate() {
-            String username = usernameField.getText() == null ? "" : usernameField.getText().trim();
-            if (username.isEmpty()) {
-                UiUtil.warn(this, "用户名不能为空");
-                return;
+        private void onSave() {
+            String role = roleCode((String) roles.getSelectedItem());
+            String name = username.getText().trim();
+            String pass = new String(password.getPassword());
+            DoctorItem doctor = (DoctorItem) doctors.getSelectedItem();
+            Integer doctorId = ROLE_DOCTOR.equals(role) && doctor != null ? doctor.doctorId : null;
+            if ("患者".equals(role)) {
+                int id;
+                try {
+                    id = Integer.parseInt(patientNumber.getText().trim());
+                    if (id <= 0) throw new NumberFormatException();
+                } catch (NumberFormatException ex) {
+                    UiUtil.warn(this, "请填写有效的患者档案编号");
+                    return;
+                }
+                AsyncRunner.run(this, hint, "正在核对档案…", () -> new PatientService().get(id), profile -> {
+                    if (UiUtil.confirm(this, "确认已核验身份并将账号「" + name + "」关联到患者 #" + id
+                            + "（" + profile.getPatientName() + "）？\n该账号将能查看并操作此档案的挂号单。")) {
+                        save(name, pass, role, null, id);
+                    } else updateFields();
+                }, ok, cancel, roles, username, password, patientNumber);
+            } else if (UiUtil.confirm(this, "确认将账号「" + name + "」设为「" + roleText(role) + "」"
+                    + (doctorId == null ? "" : "，关联 " + doctor) + "？")) {
+                save(name, pass, role, doctorId, null);
             }
-            String password = new String(passwordField.getPassword());
-            if (password.isBlank() || password.length() < 6) {
-                UiUtil.warn(this, "初始密码至少 6 位，且不能全为空白");
-                return;
-            }
-            String role = (String) roleComboBox.getSelectedItem();
-            DoctorItem doctor = (DoctorItem) doctorComboBox.getSelectedItem();
-            if (ROLE_DOCTOR.equals(role) && doctor == null) {
-                UiUtil.warn(this, "角色为“医生”时必须选择一个在职关联医生");
-                return;
-            }
-            int operatorId = currentUserId();
-            if (operatorId <= 0) {
-                UiUtil.error(this, "登录状态已失效，请重新登录");
-                return;
-            }
+        }
 
-            SysUser user = new SysUser();
-            user.setUsername(username);
-            user.setRole(role);
-            user.setStatus(STATUS_ENABLED);
-            user.setDoctorId(ROLE_DOCTOR.equals(role) ? doctor.doctorId : null);
-
-            AsyncRunner.run(this, statusLabel, "正在创建用户…", () -> {
-                userService.create(user, password, operatorId);
-                return user;
-            }, created -> {
-                UiUtil.info(this, "用户“" + created.getUsername() + "”新增成功");
+        private void save(String name, String pass, String role, Integer doctorId, Integer patientId) {
+            setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
+            AsyncRunner.run(this, hint, "正在保存…", () -> {
+                if (target == null) {
+                    SysUser user = new SysUser(0, name, null, role, doctorId, STATUS_ENABLED);
+                    user.setPatientId(patientId);
+                    userService.create(user, pass, operatorId);
+                } else {
+                    userService.changeRole(target.getUserId(), role, doctorId, patientId, operatorId);
+                }
+                return true;
+            }, success -> {
                 confirmed = true;
+                UiUtil.info(this, target == null ? "账号已创建" : "角色与关联档案已更新，请通知该用户重新登录。");
                 dispose();
-            }, okButton, cancelButton, usernameField, passwordField, roleComboBox, doctorComboBox);
+            }, () -> setDefaultCloseOperation(DISPOSE_ON_CLOSE), ok, cancel, roles, doctors, patientNumber, username, password);
         }
     }
 }

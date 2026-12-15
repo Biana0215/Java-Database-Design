@@ -80,23 +80,36 @@ public class DualDbAcceptance {
         ChargeService chargeService = new ChargeService();
         StatsService statsService = new StatsService();
 
-        // 1. 认证、自助注册、审批启用、改密、重置、内置 admin 保护与后端 RBAC 拦截
+        // 1. 患者自助注册、档案绑定、角色调整、改密与内置 admin 保护
         SysUser loggedAdmin = userService.login("admin", "123456");
         require("管理员".equals(loggedAdmin.getRole()) && loggedAdmin.getPwdHash() == null, "admin 登录校验失败");
-
         String regUser = "test_reg_" + (System.currentTimeMillis() % 100000);
-        userService.register(regUser, "abc12345", "abc12345");
-        expectBusinessError(() -> userService.login(regUser, "abc12345"), "未启用自助注册账号不应登录");
-        PageResult<SysUser> userPage = userService.searchPage(regUser, "挂号员", "停用", 1, 10);
-        require(userPage.totalCount() == 1, "自助注册账号分页检索失败");
-        int newUserId = userPage.items().getFirst().getUserId();
-
-        // 非管理员调用管理员写接口必须被后端拦截
-        expectBusinessError(() -> userService.changeStatus(newUserId, "启用", cashierId), "挂号员不应能启用用户");
+        Patient profile = new Patient();
+        profile.setPatientName("自助预约测试");
+        profile.setPhone("13800000000");
+        profile.setIdCard("QA" + regUser);
+        int newUserId = userService.register(regUser, "abc12345", "abc12345", profile);
+        int ownId = patientService.getOwn(newUserId).getPatientId();
+        require("患者".equals(userService.login(regUser, "abc12345").getRole()), "自助注册后应能直接登录");
+        expectBusinessError(() -> userService.register(regUser + "_2", "abc12345", "abc12345", profile), "已存在的证件号不得自动绑定");
+        PageResult<SysUser> userPage = userService.searchPage(regUser, "患者", "启用", 1, 10);
+        require(userPage.totalCount() == 1 && userPage.items().getFirst().getPatientId() == ownId, "患者账号检索失败");
+        expectBusinessError(() -> userService.changeRole(newUserId, "管理员", null, null, cashierId), "仅管理员可修改角色");
+        expectBusinessError(() -> userService.changeRole(adminId, "患者", null, ownId, adminId), "内置管理员角色应受保护");
+        expectBusinessError(() -> userService.changeRole(cashierId, "患者", null, ownId, adminId), "禁止重复绑定患者档案");
+        userService.changeRole(newUserId, "管理员", null, null, adminId);
+        expectBusinessError(() -> new DatabaseConfigService().load(newUserId), "普通管理员不应访问数据库配置");
+        expectBusinessError(() -> userService.resetPassword(adminId, "reset666", newUserId), "内置 admin 不可被重置密码");
+        expectBusinessError(() -> userService.resetPassword(newUserId, "reset666", newUserId), "本人应通过修改密码验证旧密码");
+        userService.changeRole(newUserId, "医生", doctorId, null, adminId);
+        SysUser asDoctor = userService.login(regUser, "abc12345");
+        require(asDoctor.getDoctorId() == doctorId && asDoctor.getPatientId() == null, "医生关联更新失败");
+        userService.changeRole(newUserId, "患者", null, ownId, adminId);
+        require(userService.login(regUser, "abc12345").getDoctorId() == null, "转为患者后应解除医生关联");
+        expectBusinessError(() -> new DatabaseConfigService().load(newUserId), "患者不应访问数据库配置");
+        expectBusinessError(() -> userService.changeStatus(newUserId, "停用", cashierId), "代办不应能停用用户");
         expectBusinessError(() -> userService.changeStatus(adminId, "停用", adminId), "内置 admin 不可停用");
         expectBusinessError(() -> userService.rename(adminId, "admin2", adminId), "内置 admin 不可改名");
-        userService.changeStatus(newUserId, "启用", adminId);
-        require("挂号员".equals(userService.login(regUser, "abc12345").getRole()), "审批启用后登录失败");
         userService.changePassword(newUserId, "abc12345", "xyz98765", "xyz98765");
         expectBusinessError(() -> userService.login(regUser, "abc12345"), "旧密码应失效");
         require(userService.login(regUser, "xyz98765").getUserId() == newUserId, "新密码登录失败");
@@ -104,7 +117,9 @@ public class DualDbAcceptance {
         require(userService.login(regUser, "reset666").getUserId() == newUserId, "重置密码登录失败");
         userService.changeStatus(newUserId, "停用", adminId);
         expectBusinessError(() -> userService.login(regUser, "reset666"), "停用后应拒绝登录");
-        System.out.println("[OK] 1. 认证、自助注册审批、改密重置、admin 保护与 RBAC 鉴权");
+        expectBusinessError(() -> regService.searchOwnPage(newUserId, null, 1, 10), "停用后应拒绝查询");
+        userService.changeStatus(newUserId, "启用", adminId);
+        System.out.println("[OK] 1. 患者注册、档案绑定、角色调整、改密重置与 admin 保护");
 
         // 2. 科室/医生/患者 CRUD + 双库唯一冲突翻译 + LIKE 特殊字符转义 + 分页 + 权限拦截
         Dept tempDept = new Dept();
@@ -169,6 +184,15 @@ public class DualDbAcceptance {
         var availSlots = slotService.listAvailable(futureSchedId);
         require(availSlots.size() == 25, "多行 batchInsert 号源数量错误");
 
+        int patientSlot = availSlots.getLast().getSlotId();
+        expectBusinessError(() -> regService.register(firstPatient, patientSlot, newUserId), "患者不可代挂");
+        int ownReg = regService.register(ownId, patientSlot, newUserId);
+        require(regService.searchOwnPage(newUserId, "已挂号", 1, 10).totalCount() == 1, "本人记录查询失败");
+        require(regService.getForUser(ownReg, doctorUserId).getDoctorId() == doctorId, "医生应能查看本人挂号单");
+        chargeService.charge(ownReg, "微信", newUserId);
+        require(regService.refundWithResult(ownReg, newUserId, "自助退号").chargeRefunded(), "本人退号应同步退费");
+        System.out.println("[OK] 4. 患者自助挂号、按本人查询、缴费和退号");
+
         // 5. 管理员改价审计 + 挂号员改价被拒 + 跨日收退分账
         int slot0 = availSlots.get(0).getSlotId();
         BigDecimal configuredFee = doctorService.get(doctorId).getRegFee();
@@ -182,6 +206,9 @@ public class DualDbAcceptance {
         DailyPaymentStat yesterdayBefore = cash(statsService, today.minusDays(1));
         DailyPaymentStat todayBefore = cash(statsService, today);
         int pricedRegId = regService.register(firstPatient, slot0, adminId, adjustedFee, "自动化验收优惠");
+        expectBusinessError(() -> regService.getForUser(pricedRegId, newUserId), "患者不可查看他人挂号明细");
+        expectBusinessError(() -> chargeService.charge(pricedRegId, "微信", newUserId), "患者不可为他人缴费");
+        expectBusinessError(() -> regService.refundWithResult(pricedRegId, newUserId, "误操作"), "患者不可为他人退号");
         chargeService.charge(pricedRegId, "现金", cashierId);
         expectBusinessError(() -> chargeService.charge(pricedRegId, "现金", cashierId), "重复收费必须被拒绝");
         // 将本轮测试收款时间拨至昨天，验证跨日分账

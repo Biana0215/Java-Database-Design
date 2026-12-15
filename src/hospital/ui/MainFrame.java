@@ -27,6 +27,7 @@ import java.util.Map;
 public class MainFrame extends JFrame {
     private static final String ROLE_ADMIN = "管理员";
     private static final String ROLE_REGISTRAR = "挂号员";
+    private static final String ROLE_PATIENT = "患者";
     private static final String ROLE_DOCTOR = "医生";
     private static final String OVERVIEW = "门诊概览";
     private record MenuItem(String group, String name) {}
@@ -171,6 +172,7 @@ public class MainFrame extends JFrame {
             case ROLE_ADMIN -> UiTheme.PRIMARY;
             case ROLE_REGISTRAR -> UiTheme.SKY;
             case ROLE_DOCTOR -> UiTheme.VIOLET;
+            case ROLE_PATIENT -> UiTheme.SUCCESS;
             default -> UiTheme.PRIMARY;
         };
         String initial = userText.isEmpty() ? "U" : userText.substring(0, 1).toUpperCase(Locale.ROOT);
@@ -198,7 +200,7 @@ public class MainFrame extends JFrame {
         name.putClientProperty("html.disable", true);
         name.setForeground(UiTheme.TEXT_PRIMARY);
         name.setFont(UiTheme.titleFont(13, true));
-        String roleText = roleStr;
+        String roleText = ROLE_REGISTRAR.equals(roleStr) ? "院内代办" : roleStr;
         if (current != null && current.getDoctorName() != null && !current.getDoctorName().isBlank()) {
             roleText = roleText + " · " + current.getDoctorName();
         }
@@ -247,15 +249,8 @@ public class MainFrame extends JFrame {
 
         JPanel tools = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 2));
         tools.setOpaque(false);
-        tools.add(dbPill());
-        JButton themeToggle = actionPill("深浅切换", null);
-        themeToggle.addActionListener(e -> {
-            UiTheme.toggleDarkMode(this);
-            themeToggle.setText(UiTheme.isDark() ? "浅色模式" : "暗黑模式");
-        });
-        themeToggle.setText(UiTheme.isDark() ? "浅色模式" : "暗黑模式");
-        tools.add(themeToggle);
         if (DatabaseConfigService.isAdmin(Session.getCurrentUser())) {
+            tools.add(dbPill());
             tools.add(actionPill("数据库配置", () -> AccountDialog.configure(this)));
         }
         tools.add(actionPill("修改密码", () -> AccountDialog.changePassword(this, this::logout)));
@@ -305,6 +300,11 @@ public class MainFrame extends JFrame {
     }
 
     public void navigateTo(String name) {
+        if ("挂号单记录".equals(name) && links.containsKey("挂号")) {
+            navigateTo("挂号");
+            ((RegisterPanel) panelMap.get("挂号")).showRecords();
+            return;
+        }
         if ("停诊待处理".equals(name)) {
             JToggleButton refundLink = links.get("退号");
             if (refundLink != null) {
@@ -325,7 +325,8 @@ public class MainFrame extends JFrame {
         groupChip.setText(item.group);
         title.setText(item.name);
         dateLabel.setText(LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy年M月d日 EEEE", Locale.CHINA)));
-        if (link.getClientProperty("loaded") == null) {
+        boolean firstOpen = link.getClientProperty("loaded") == null;
+        if (firstOpen) {
             if (OVERVIEW.equals(item.name)) {
                 overview = new OverviewPanel(this::navigateTo);
                 panelMap.put(item.name, overview);
@@ -339,6 +340,10 @@ public class MainFrame extends JFrame {
         }
         cards.show(pages, item.name);
         if (OVERVIEW.equals(item.name)) overview.refresh();
+        if (panelMap.get(item.name) instanceof MyRegistrationsPanel mine) mine.refresh();
+        if (!firstOpen && panelMap.get(item.name) instanceof RegisterPanel booking && ROLE_PATIENT.equals(Session.getRole())) {
+            booking.refreshAvailability();
+        }
     }
 
     private void logout() {
@@ -354,13 +359,14 @@ public class MainFrame extends JFrame {
             addGroup(items, "基础资料", "患者管理", "科室管理", "医生管理", "用户管理");
             addGroup(items, "排班号源", "排班管理", "排班查询");
             addGroup(items, "挂号收费", "挂号", "退号", "收费", "日结汇总");
-            addGroup(items, "医生工作", "今日挂号", "就诊确认");
-            addGroup(items, "统计报表", "挂号量统计", "号源使用率", "退号率", "收入统计");
+            addGroup(items, "运营分析", "统计报表");
+        } else if (ROLE_PATIENT.equals(role)) {
+            addGroup(items, "就诊服务", "预约挂号", "我的挂号");
         } else if (ROLE_REGISTRAR.equals(role)) {
             addGroup(items, "基础资料", "患者管理");
             addGroup(items, "挂号收费", "挂号", "退号", "收费", "日结汇总");
         } else if (ROLE_DOCTOR.equals(role)) {
-            addGroup(items, "医生工作", "今日挂号", "就诊确认");
+            addGroup(items, "医生工作", "门诊接诊");
         }
         return items;
     }
@@ -377,17 +383,15 @@ public class MainFrame extends JFrame {
             case "退号" -> new RefundPanel();
             case "收费" -> new ChargePanel();
             case "日结汇总" -> new DailySummaryPanel();
-            case "今日挂号" -> new DoctorWorkPanel();
-            case "就诊确认" -> new VisitPanel();
-            case "挂号量统计" -> new StatPanel(0);
-            case "号源使用率" -> new StatPanel(1);
-            case "退号率" -> new StatPanel(2);
-            case "收入统计" -> new StatPanel(3);
+            case "门诊接诊" -> new VisitPanel();
+            case "统计报表" -> new StatPanel();
+            case "预约挂号" -> new RegisterPanel(() -> navigateTo("我的挂号"));
+            case "我的挂号" -> new MyRegistrationsPanel();
             case "患者管理" -> new PatientPanel();
             case "科室管理" -> new DeptPanel();
             case "医生管理" -> new DoctorPanel();
             case "用户管理" -> new UserPanel();
-            default -> new PlaceholderPanel(name);
+            default -> throw new IllegalArgumentException("未知菜单：" + name);
         };
     }
 
@@ -426,7 +430,7 @@ public class MainFrame extends JFrame {
                 g.fill(new RoundRectangle2D.Double(0, 0, w, h, 10, 10));
                 g.setColor(UiTheme.PRIMARY);
                 g.fillRoundRect(0, 7, 3, h - 14, 3, 3);
-                setForeground(UiTheme.isDark() ? new Color(0x60A5FA) : UiTheme.PRIMARY);
+                setForeground(UiTheme.PRIMARY);
                 setFont(UiTheme.titleFont(13, true));
             } else {
                 if (hover) {

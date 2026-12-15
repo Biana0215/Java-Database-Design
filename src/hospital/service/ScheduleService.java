@@ -5,6 +5,7 @@ import hospital.dao.DoctorDao;
 import hospital.dao.RegistrationDao;
 import hospital.dao.ScheduleDao;
 import hospital.dao.SlotDao;
+import hospital.entity.BookableSchedule;
 import hospital.entity.Dept;
 import hospital.entity.Doctor;
 import hospital.entity.PageResult;
@@ -14,6 +15,7 @@ import hospital.util.DBUtil;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -32,6 +34,16 @@ public class ScheduleService {
     private final DeptDao deptDao = new DeptDao();
     private final DoctorDao doctorDao = new DoctorDao();
     private final RegistrationDao registrationDao = new RegistrationDao();
+
+    public List<BookableSchedule> listBookable() {
+        try (Connection conn = DBUtil.getConnection()) {
+            LocalDateTime now = LocalDateTime.now();
+            return scheduleDao.findBookable(conn, now.toLocalDate()).stream()
+                    .filter(s -> BookingDeadline.isOpen(s.date(), s.period(), now)).toList();
+        } catch (SQLException e) {
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询可预约排班", e), e);
+        }
+    }
 
     public List<Schedule> listByDeptAndDate(int deptId, LocalDate date) {
         if (deptId <= 0) {

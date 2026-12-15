@@ -18,8 +18,7 @@ import java.util.List;
 public class SysUserDao {
 
     public SysUser findByUsername(Connection conn, String username) throws SQLException {
-        String sql = "select u.user_id, u.username, u.pwd_hash, u.role, u.doctor_id, "
-                + "u.status, d.doctor_name "
+        String sql = "select u.*, d.doctor_name "
                 + "from sys_user u left join doctor d on u.doctor_id=d.doctor_id "
                 + "where u.username=?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -31,8 +30,7 @@ public class SysUserDao {
     }
 
     public SysUser findById(Connection conn, int userId) throws SQLException {
-        String sql = "select u.user_id, u.username, u.pwd_hash, u.role, u.doctor_id, "
-                + "u.status, d.doctor_name "
+        String sql = "select u.*, d.doctor_name "
                 + "from sys_user u left join doctor d on u.doctor_id=d.doctor_id "
                 + "where u.user_id=?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -44,8 +42,7 @@ public class SysUserDao {
     }
 
     public List<SysUser> findAll(Connection conn) throws SQLException {
-        String sql = "select u.user_id, u.username, u.pwd_hash, u.role, u.doctor_id, "
-                + "u.status, d.doctor_name "
+        String sql = "select u.*, d.doctor_name "
                 + "from sys_user u left join doctor d on u.doctor_id=d.doctor_id "
                 + "order by u.user_id";
         List<SysUser> list = new ArrayList<>();
@@ -93,8 +90,7 @@ public class SysUserDao {
         int safePage = Math.max(1, Math.min(page, maxPage));
         int offset = (safePage - 1) * safePageSize;
 
-        String sql = "select u.user_id, u.username, u.pwd_hash, u.role, u.doctor_id, "
-                + "u.status, d.doctor_name "
+        String sql = "select u.*, d.doctor_name "
                 + "from sys_user u left join doctor d on u.doctor_id=d.doctor_id"
                 + where + " order by u.user_id limit ? offset ?";
         List<SysUser> items = new ArrayList<>();
@@ -123,8 +119,9 @@ public class SysUserDao {
     }
 
     public int insert(Connection conn, SysUser user) throws SQLException {
-        String sql = "insert into sys_user (username, pwd_hash, role, doctor_id, status) "
-                + "values (?, ?, ?, ?, ?)";
+        boolean linked = user.getPatientId() != null;
+        String sql = "insert into sys_user (username, pwd_hash, role, doctor_id, status"
+                + (linked ? ", patient_id) values (?, ?, ?, ?, ?, ?)" : ") values (?, ?, ?, ?, ?)");
         return DBUtil.executeInsertReturningId(conn, sql, "user_id", ps -> {
             ps.setString(1, user.getUsername());
             ps.setString(2, user.getPwdHash());
@@ -135,6 +132,7 @@ public class SysUserDao {
                 ps.setInt(4, user.getDoctorId());
             }
             ps.setString(5, user.getStatus());
+            if (linked) ps.setInt(6, user.getPatientId());
         });
     }
 
@@ -184,6 +182,29 @@ public class SysUserDao {
         }
     }
 
+    /** 兼容升级前的库，登录查询仍可用，患者操作明确提示升级。 */
+    public boolean supportsPatientAccounts(Connection conn) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("select * from sys_user where 1=0");
+             ResultSet rs = ps.executeQuery()) {
+            for (int i = 1; i <= rs.getMetaData().getColumnCount(); i++) {
+                if ("patient_id".equalsIgnoreCase(rs.getMetaData().getColumnLabel(i))) return true;
+            }
+            return false;
+        }
+    }
+
+    public boolean updateRole(Connection conn, int userId, String role, Integer doctorId, Integer patientId)
+            throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "update sys_user set role=?, doctor_id=?, patient_id=? where user_id=?")) {
+            ps.setString(1, role);
+            ps.setObject(2, doctorId, Types.INTEGER);
+            ps.setObject(3, patientId, Types.INTEGER);
+            ps.setInt(4, userId);
+            return ps.executeUpdate() == 1;
+        }
+    }
+
     private SysUser mapRow(ResultSet rs) throws SQLException {
         SysUser user = new SysUser();
         user.setUserId(rs.getInt("user_id"));
@@ -193,6 +214,13 @@ public class SysUserDao {
         int doctorId = rs.getInt("doctor_id");
         if (!rs.wasNull()) {
             user.setDoctorId(doctorId);
+        }
+        for (int i = 1; i <= rs.getMetaData().getColumnCount(); i++) {
+            if ("patient_id".equalsIgnoreCase(rs.getMetaData().getColumnLabel(i))) {
+                int patientId = rs.getInt(i);
+                if (!rs.wasNull()) user.setPatientId(patientId);
+                break;
+            }
         }
         user.setStatus(rs.getString("status"));
         user.setDoctorName(rs.getString("doctor_name"));

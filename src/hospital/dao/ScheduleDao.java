@@ -1,5 +1,6 @@
 package hospital.dao;
 
+import hospital.entity.BookableSchedule;
 import hospital.entity.PageResult;
 import hospital.entity.Schedule;
 import hospital.util.DBUtil;
@@ -18,6 +19,29 @@ import java.util.List;
  * 新增单条聚合查询 searchWithStats，彻底消除 SchedulePanel 与 ScheduleQueryPanel 的 N+1 远端查询卡顿。
  */
 public class ScheduleDao {
+
+    public List<BookableSchedule> findBookable(Connection conn, LocalDate from) throws SQLException {
+        String sql = "select s.schedule_id, s.dept_id, dp.dept_name, d.doctor_id, d.doctor_name, "
+                + "d.title, s.work_date, s.period, d.reg_fee from schedule s "
+                + "join doctor d on d.doctor_id=s.doctor_id and d.dept_id=s.dept_id "
+                + "join dept dp on dp.dept_id=s.dept_id "
+                + "where s.work_date>=? and s.status='正常' and d.status='在职' and dp.status='启用' "
+                + "and exists (select 1 from slot sl where sl.schedule_id=s.schedule_id and sl.status='可挂') "
+                + "order by s.work_date, case when s.period='上午' then 0 else 1 end, s.dept_id, s.doctor_id";
+        List<BookableSchedule> available = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setDate(1, Date.valueOf(from));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    available.add(new BookableSchedule(rs.getInt("schedule_id"), rs.getInt("dept_id"),
+                            rs.getString("dept_name"), rs.getInt("doctor_id"), rs.getString("doctor_name"),
+                            rs.getString("title"), rs.getDate("work_date").toLocalDate(), rs.getString("period"),
+                            rs.getBigDecimal("reg_fee")));
+                }
+            }
+        }
+        return available;
+    }
 
     public List<Schedule> findByDeptAndDate(Connection conn, int deptId, LocalDate date)
             throws SQLException {

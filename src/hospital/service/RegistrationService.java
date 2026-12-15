@@ -111,6 +111,38 @@ public class RegistrationService {
         }
     }
 
+    public PageResult<Registration> searchOwnPage(int userId, String status, int page, int pageSize) {
+        if (status != null && !status.isBlank() && !List.of("已挂号", "已就诊", "已退号").contains(status)) {
+            throw new BusinessException("挂号状态非法");
+        }
+        try (Connection conn = DBUtil.getConnection()) {
+            int patientId = AuthGuard.requirePatient(conn, userId).getPatientId();
+            return registrationDao.searchPage(conn, null, patientId, null, null, null,
+                    status == null || status.isBlank() ? null : status, null, false,
+                    Math.max(1, page), Math.max(1, Math.min(100, pageSize)));
+        } catch (SQLException e) {
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询本人挂号单", e), e);
+        }
+    }
+
+    public Registration getForUser(int regId, int userId) {
+        try (Connection conn = DBUtil.getConnection()) {
+            SysUser user = AuthGuard.requireEnabled(conn, userId);
+            Registration reg = registrationDao.findById(conn, regId);
+            if (reg == null) throw new BusinessException("挂号单不存在");
+            if ("医生".equals(user.getRole())) {
+                if (!java.util.Objects.equals(user.getDoctorId(), reg.getDoctorId())) throw new BusinessException("仅可查看本人接诊记录");
+            } else if ("患者".equals(user.getRole())) {
+                AuthGuard.requirePatientAccess(user, reg.getPatientId());
+            } else if (!"管理员".equals(user.getRole()) && !"挂号员".equals(user.getRole())) {
+                throw new BusinessException("无权查询挂号单");
+            }
+            return reg;
+        } catch (SQLException e) {
+            throw new BusinessException(DBUtil.friendlySqlMessage("查询挂号单详情", e), e);
+        }
+    }
+
     public List<Registration> findOwnByDate(int operatorId, LocalDate date) {
         return findOwnByDate(operatorId, date, null, null);
     }
@@ -149,7 +181,8 @@ public class RegistrationService {
 
         try {
             return DBUtil.inTransaction(conn -> {
-                SysUser operator = AuthGuard.requireRegistrationOperator(conn, operatorId);
+                SysUser operator = AuthGuard.requireBookingOperator(conn, operatorId);
+                AuthGuard.requirePatientAccess(operator, patientId);
                 BigDecimal override = validateFeeOverride(operator, feeOverride);
 
                 if (patientDao.findById(conn, patientId) == null) {
@@ -245,12 +278,13 @@ public class RegistrationService {
 
         try {
             return DBUtil.inTransaction(conn -> {
-                AuthGuard.requireRegistrationOperator(conn, operatorId);
+                SysUser operator = AuthGuard.requireBookingOperator(conn, operatorId);
 
                 Registration initial = registrationDao.findById(conn, regId);
                 if (initial == null) {
                     throw new BusinessException("挂号单不存在");
                 }
+                AuthGuard.requirePatientAccess(operator, initial.getPatientId());
                 Slot slot = slotDao.findById(conn, initial.getSlotId());
                 if (slot == null) {
                     throw new BusinessException("号源不存在");
@@ -265,6 +299,7 @@ public class RegistrationService {
                 if (lockedReg == null) {
                     throw new BusinessException("挂号单不存在");
                 }
+                AuthGuard.requirePatientAccess(operator, lockedReg.getPatientId());
                 if (!"已挂号".equals(lockedReg.getStatus())) {
                     throw new BusinessException("该挂号单状态为“" + statusText(lockedReg.getStatus()) + "”，不能退号");
                 }

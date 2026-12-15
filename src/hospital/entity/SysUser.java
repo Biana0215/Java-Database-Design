@@ -15,11 +15,13 @@ public class SysUser {
     // 密码的 SHA-256 摘要，对应 sys_user.pwd_hash
     private String pwdHash;
 
-    // 角色（挂号员/医生/管理员），对应 sys_user.role
+    // 角色（患者/挂号员/医生/管理员），对应 sys_user.role
     private String role;
 
     // 关联的医生编号，对应 sys_user.doctor_id，可为空
     private Integer doctorId;
+
+    private Integer patientId;
 
     // 用户状态（启用/停用），对应 sys_user.status
     private String status;
@@ -59,6 +61,10 @@ public class SysUser {
     public Integer getDoctorId() { return doctorId; }
 
     public void setDoctorId(Integer doctorId) { this.doctorId = doctorId; }
+
+    public Integer getPatientId() { return patientId; }
+
+    public void setPatientId(Integer patientId) { this.patientId = patientId; }
 
     public String getStatus() { return status; }
 

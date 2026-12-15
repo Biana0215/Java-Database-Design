@@ -30,6 +30,7 @@ public class Registration {
     private String patientName;
     private String patientGender;
     private String patientPhone;
+    private int doctorId;
     private String doctorName;
     private String deptName;
     private LocalDate workDate;
@@ -112,6 +113,9 @@ public class Registration {
 
     public String getPatientPhone() { return patientPhone; }
     public void setPatientPhone(String patientPhone) { this.patientPhone = patientPhone; }
+
+    public int getDoctorId() { return doctorId; }
+    public void setDoctorId(int doctorId) { this.doctorId = doctorId; }
 
     public String getDoctorName() { return doctorName; }
     public void setDoctorName(String doctorName) { this.doctorName = doctorName; }

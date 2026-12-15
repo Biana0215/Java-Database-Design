@@ -1,5 +1,6 @@
 package hospital.ui.module;
 
+import hospital.entity.BookableSchedule;
 import hospital.entity.Dept;
 import hospital.entity.Doctor;
 import hospital.entity.PageResult;
@@ -78,6 +79,8 @@ public class RegisterPanel extends JPanel {
     private final JTextField patientKeywordField = new JTextField(16);
     private final JTable patientTable = TableUtil.createReadOnlyTable(PATIENT_COLUMNS);
 
+    private List<BookableSchedule> bookable = List.of();
+    private final JComboBox<SessionItem> sessions = new JComboBox<>();
     private final JComboBox<DeptItem> deptCombo = new JComboBox<>();
     private final JComboBox<DoctorItem> doctorCombo = new JComboBox<>();
     private final DateSpinner dateSpinner = new DateSpinner(LocalDate.now());
@@ -118,7 +121,16 @@ public class RegisterPanel extends JPanel {
     private boolean fillingDoctor;
     private boolean submitting;
 
+    private final boolean patientMode = "患者".equals(Session.getRole());
+    private final int userId = currentUserId();
+    private final Runnable openOwnRecords;
+
     public RegisterPanel() {
+        this(null);
+    }
+
+    public RegisterPanel(Runnable openOwnRecords) {
+        this.openOwnRecords = openOwnRecords;
         putClientProperty("hospital.bento", Boolean.TRUE);
         setLayout(new BorderLayout(0, 14));
         setOpaque(false);
@@ -129,7 +141,7 @@ public class RegisterPanel extends JPanel {
 
         viewHolder.setOpaque(false);
         viewHolder.add(buildBookingWorkspace(), "book");
-        viewHolder.add(buildRecordListView(), "list");
+        if (!patientMode) viewHolder.add(buildRecordListView(), "list");
         add(viewHolder, BorderLayout.CENTER);
 
         bindEvents();
@@ -156,7 +168,15 @@ public class RegisterPanel extends JPanel {
         bookTabBtn.setSelected(true);
         seg.add(bookTabBtn);
         seg.add(listTabBtn);
-        bar.add(seg, BorderLayout.WEST);
+        if (patientMode) {
+            JLabel hint = new JLabel("仅限本人预约，挂号后可在「我的挂号」中缴费或退号");
+            hint.setForeground(UiTheme.TEXT_MUTED);
+            bar.add(hint, BorderLayout.WEST);
+            ticketPatient.setText("正在读取就诊人…");
+            ticketPatientSub.setText(" ");
+        } else {
+            bar.add(seg, BorderLayout.WEST);
+        }
 
         remainBadge.setFont(UiTheme.titleFont(12, true));
         remainBadge.setForeground(UiTheme.PRIMARY);
@@ -183,7 +203,7 @@ public class RegisterPanel extends JPanel {
         lc.gridy = 0;
         lc.weighty = 0.44;
         lc.insets = new Insets(0, 0, 14, 0);
-        leftCol.add(buildPatientCard(), lc);
+        if (!patientMode) leftCol.add(buildPatientCard(), lc);
 
         lc.gridy = 1;
         lc.weighty = 0.56;
@@ -245,7 +265,7 @@ public class RegisterPanel extends JPanel {
 
         JPanel head = new JPanel(new BorderLayout());
         head.setOpaque(false);
-        JLabel title = new JLabel("2. 选择出诊医生与号源");
+        JLabel title = new JLabel(patientMode ? "选择出诊医生与号源" : "2. 选择出诊医生与号源");
         title.setFont(UiTheme.titleFont(15, true));
         title.setForeground(UiTheme.TEXT_PRIMARY);
         head.add(title, BorderLayout.WEST);
@@ -259,12 +279,18 @@ public class RegisterPanel extends JPanel {
         periodCombo.setPreferredSize(new Dimension(84, 34));
         filters.add(new JLabel("科室"));
         filters.add(deptCombo);
-        filters.add(new JLabel("医生"));
-        filters.add(doctorCombo);
-        filters.add(new JLabel("日期"));
-        filters.add(dateSpinner);
-        filters.add(new JLabel("时段"));
-        filters.add(periodCombo);
+        if (patientMode) {
+            sessions.setPreferredSize(new Dimension(330, 34));
+            filters.add(new JLabel("可预约排班"));
+            filters.add(sessions);
+        } else {
+            filters.add(new JLabel("医生"));
+            filters.add(doctorCombo);
+            filters.add(new JLabel("日期"));
+            filters.add(dateSpinner);
+            filters.add(new JLabel("时段"));
+            filters.add(periodCombo);
+        }
         top.add(UiTheme.toolbarSurface(filters), BorderLayout.CENTER);
         card.add(top, BorderLayout.NORTH);
 
@@ -364,15 +390,11 @@ public class RegisterPanel extends JPanel {
         registerButton.setFont(UiTheme.titleFont(15, true));
         bottom.add(registerButton, BorderLayout.CENTER);
 
-        JButton goList = new JButton("查看今日已挂号单 →");
+        JButton goList = new JButton(patientMode ? "查看我的挂号 →" : "查看今日已挂号单 →");
         goList.putClientProperty("JButton.buttonType", "toolBarButton");
         goList.setForeground(UiTheme.PRIMARY);
         goList.setFont(UiTheme.titleFont(12, true));
-        goList.addActionListener(e -> {
-            listTabBtn.setSelected(true);
-            viewCards.show(viewHolder, "list");
-            reloadRegs(1, regPagination.getPageSize());
-        });
+        goList.addActionListener(e -> showRecords());
         bottom.add(goList, BorderLayout.SOUTH);
         card.add(bottom, BorderLayout.SOUTH);
         return card;
@@ -451,7 +473,12 @@ public class RegisterPanel extends JPanel {
             if (!e.getValueIsAdjusting()) applySelectedPatient();
         });
         deptCombo.addActionListener(e -> {
-            if (!fillingDept) loadDoctorsThenSlots();
+            if (fillingDept) return;
+            if (patientMode) fillSessions(-1);
+            else loadDoctorsThenSlots();
+        });
+        sessions.addActionListener(e -> {
+            if (!fillingDoctor) applySession();
         });
         doctorCombo.addActionListener(e -> {
             if (!fillingDoctor) {
@@ -467,7 +494,7 @@ public class RegisterPanel extends JPanel {
             updateTicketMeta();
             reloadSlotsAsync();
         });
-        refreshSlotsButton.addActionListener(e -> reloadSlotsAsync());
+        refreshSlotsButton.addActionListener(e -> refreshAvailability());
         registerButton.addActionListener(e -> doRegister());
         queryStatusCombo.addActionListener(e -> {
             regPagination.resetToFirstPage();
@@ -479,7 +506,108 @@ public class RegisterPanel extends JPanel {
         });
     }
 
+    public void showRecords() {
+        if (patientMode) {
+            if (openOwnRecords != null) openOwnRecords.run();
+            return;
+        }
+        listTabBtn.setSelected(true);
+        viewCards.show(viewHolder, "list");
+        reloadRegs(1, regPagination.getPageSize());
+    }
+
+    public void refreshAvailability() {
+        if (submitting) return;
+        if (!patientMode) {
+            reloadSlotsAsync();
+            return;
+        }
+        loadOwnProfile();
+        int deptId = selectedDeptId();
+        int scheduleId = selectedSession() == null ? -1 : selectedSession().scheduleId();
+        doctorLoader.load(this, () -> {
+            clearSlots();
+            deptCombo.setEnabled(false);
+            sessions.setEnabled(false);
+            remainBadge.setText("正在查找可预约排班…");
+        }, scheduleService::listBookable, list -> {
+            bookable = list;
+            fillingDept = true;
+            try {
+                deptCombo.removeAllItems();
+                list.stream().map(s -> new DeptItem(s.deptId(), s.deptName())).distinct().forEach(d -> {
+                    deptCombo.addItem(d);
+                    if (d.deptId == deptId) deptCombo.setSelectedItem(d);
+                });
+            } finally {
+                fillingDept = false;
+                deptCombo.setEnabled(!list.isEmpty());
+            }
+            fillSessions(scheduleId);
+        }, err -> {
+            remainBadge.setText("排班加载失败，请刷新重试");
+            UiUtil.showThrowable(this, err);
+        });
+    }
+
+    private BookableSchedule selectedSession() {
+        SessionItem item = (SessionItem) sessions.getSelectedItem();
+        return item == null ? null : item.schedule;
+    }
+
+    private void fillSessions(int preferredId) {
+        fillingDoctor = true;
+        try {
+            sessions.removeAllItems();
+            for (BookableSchedule s : bookable) {
+                if (s.deptId() != selectedDeptId()) continue;
+                SessionItem item = new SessionItem(s);
+                sessions.addItem(item);
+                if (s.scheduleId() == preferredId) sessions.setSelectedItem(item);
+            }
+        } finally {
+            fillingDoctor = false;
+            sessions.setEnabled(sessions.getItemCount() > 0);
+        }
+        applySession();
+    }
+
+    private void applySession() {
+        BookableSchedule s = selectedSession();
+        currentFee = s == null ? null : s.fee();
+        ticketFee.setText(s == null ? "¥ —" : "¥ " + money(currentFee));
+        ticketDept.setText(s == null ? "—" : s.deptName());
+        ticketDoctor.setText(s == null ? "—" : s.doctorName() + "（" + s.title() + "）");
+        ticketTime.setText(s == null ? "—" : format(s.date()) + "  " + s.period());
+        reloadSlotsAsync();
+    }
+
+    private void loadOwnProfile() {
+        patientLoader.load(this, () -> {
+            currentPatient = null;
+            registerButton.setEnabled(false);
+            ticketPatient.setText("正在读取就诊人…");
+            ticketPatientSub.setText(" ");
+        }, () -> patientService.getOwn(userId), patient -> {
+            currentPatient = patient;
+            ticketPatient.setText(patient.getPatientName());
+            ticketPatientSub.setText("本人 · 档案编号 " + patient.getPatientId());
+            updateBookingButton();
+        }, err -> {
+            ticketPatient.setText("无法读取就诊人");
+            UiUtil.showThrowable(this, err);
+        });
+    }
+
+    private void updateBookingButton() {
+        registerButton.setEnabled(!submitting && selectedSlot != null && currentPatient != null);
+    }
+
     private void initAllAsync() {
+        if (patientMode) {
+            refreshAvailability();
+            return;
+        }
         record InitData(List<Dept> enabledDepts, List<Doctor> allDoctors) {}
         remainBadge.setText("正在加载科室与排班…");
         AsyncRunner.run(this, null, null,
@@ -505,7 +633,6 @@ public class RegisterPanel extends JPanel {
                     }
                     loadDoctorsThenSlots();
                     searchPatientsAsync(null);
-                    reloadRegs(1, regPagination.getPageSize());
                 });
     }
 
@@ -545,6 +672,7 @@ public class RegisterPanel extends JPanel {
     }
 
     private void searchPatientsAsync(Integer selectPatientId) {
+        if (patientMode) return;
         String kw = patientKeywordField.getText();
         patientLoader.load(this,
                 () -> TableUtil.setEmptyText(patientTable, "正在检索患者…"),
@@ -593,14 +721,17 @@ public class RegisterPanel extends JPanel {
     }
 
     private void applySelectedPatient() {
+        if (patientMode) return;
         int index = TableUtil.getSelectedRowModelIndex(patientTable);
         if (index < 0 || index >= patients.size()) {
             currentPatient = null;
+            updateBookingButton();
             ticketPatient.setText("未选择患者");
             ticketPatientSub.setText("请在左侧点击选择或新建患者");
             return;
         }
         currentPatient = patients.get(index);
+        updateBookingButton();
         ticketPatient.setText(value(currentPatient.getPatientName())
                 + (currentPatient.getGender() == null ? "" : " · " + currentPatient.getGender()));
         String sub = (currentPatient.getPhone() == null ? "无电话" : currentPatient.getPhone())
@@ -623,21 +754,33 @@ public class RegisterPanel extends JPanel {
         ticketTime.setText(format(dateSpinner.getLocalDate()) + "  " + periodCombo.getSelectedItem());
     }
 
-    private void reloadSlotsAsync() {
+    private void clearSlots() {
+        slotLoader.invalidate();
         registerButton.setEnabled(false);
         selectedSlot = null;
         ticketSlot.setText("未选号");
         slotMatrix.removeAll();
         slotChips.clear();
+        slotMatrix.revalidate();
+        slotMatrix.repaint();
+    }
 
+    private void reloadSlotsAsync() {
+        clearSlots();
+        BookableSchedule session = selectedSession();
+        if (patientMode && session == null) {
+            remainBadge.setText("暂无可预约排班");
+            showSlotPlaceholder("暂无可预约的号源，请稍后刷新");
+            return;
+        }
         int deptId = selectedDeptId();
-        int doctorId = selectedDoctorId();
+        int doctorId = patientMode ? session.doctorId() : selectedDoctorId();
         if (deptId <= 0 || doctorId <= 0) {
             showSlotPlaceholder("请先选择出诊科室与医生");
             return;
         }
-        LocalDate date = dateSpinner.getLocalDate();
-        String period = (String) periodCombo.getSelectedItem();
+        LocalDate date = patientMode ? session.date() : dateSpinner.getLocalDate();
+        String period = patientMode ? session.period() : (String) periodCombo.getSelectedItem();
 
         record SlotLoadResult(String message, List<Slot> slots) {}
         slotLoader.load(this,
@@ -646,19 +789,21 @@ public class RegisterPanel extends JPanel {
                     showSlotPlaceholder("正在加载实时号源矩阵…");
                 },
                 () -> {
-                    Schedule target = null;
-                    for (Schedule s : scheduleService.listByDeptAndDate(deptId, date)) {
-                        if (s.getDoctorId() == doctorId && period.equals(s.getPeriod())) {
-                            target = s;
-                            break;
-                        }
+                    int scheduleId;
+                    if (patientMode) {
+                        scheduleId = session.scheduleId();
+                    } else {
+                        Schedule target = scheduleService.listByDeptAndDate(deptId, date).stream()
+                                .filter(s -> s.getDoctorId() == doctorId && period.equals(s.getPeriod()))
+                                .findFirst().orElse(null);
+                        if (target == null) return new SlotLoadResult("该医生当日该时段暂无排班", List.of());
+                        if (STATUS_STOPPED.equals(target.getStatus())) return new SlotLoadResult("该排班已停诊，不可挂号", List.of());
+                        scheduleId = target.getScheduleId();
                     }
-                    if (target == null) return new SlotLoadResult("该医生当日该时段暂无排班", List.of());
-                    if (STATUS_STOPPED.equals(target.getStatus())) return new SlotLoadResult("该排班已停诊，不可挂号", List.of());
                     if (!BookingDeadline.isOpen(date, period, LocalDateTime.now())) {
                         return new SlotLoadResult("已截止挂号（" + BookingDeadline.cutoffFor(period) + " 截止）", List.of());
                     }
-                    List<Slot> slots = slotService.listAvailable(target.getScheduleId());
+                    List<Slot> slots = slotService.listAvailable(scheduleId);
                     String text = slots.isEmpty() ? "该排班号源已挂满（剩余 0 个）" : "当前可挂号源 " + slots.size() + " 个";
                     return new SlotLoadResult(text, slots);
                 },
@@ -690,7 +835,7 @@ public class RegisterPanel extends JPanel {
                     }
                     slotMatrix.revalidate();
                     slotMatrix.repaint();
-                    registerButton.setEnabled(!submitting && selectedSlot != null);
+                    updateBookingButton();
                 },
                 err -> {
                     remainBadge.setText("号源加载失败");
@@ -715,7 +860,7 @@ public class RegisterPanel extends JPanel {
     private void selectSlot(SlotItem item) {
         this.selectedSlot = item;
         ticketSlot.setText(item == null ? "未选号" : item.label);
-        registerButton.setEnabled(!submitting && item != null);
+        updateBookingButton();
     }
 
     private void doRegister() {
@@ -728,15 +873,16 @@ public class RegisterPanel extends JPanel {
             UiUtil.warn(this, "当前没有可选号源");
             return;
         }
-        DoctorItem doctor = (DoctorItem) doctorCombo.getSelectedItem();
-        int operatorId = currentUserId();
+        BookableSchedule session = selectedSession();
+        if (patientMode && session == null) return;
+        int operatorId = userId;
         if (operatorId <= 0) {
             UiUtil.error(this, "登录状态已失效，请重新登录");
             return;
         }
 
-        LocalDate date = dateSpinner.getLocalDate();
-        String period = (String) periodCombo.getSelectedItem();
+        LocalDate date = patientMode ? session.date() : dateSpinner.getLocalDate();
+        String period = patientMode ? session.period() : (String) periodCombo.getSelectedItem();
         if (!BookingDeadline.isOpen(date, period, LocalDateTime.now())) {
             reloadSlotsAsync();
             UiUtil.warn(this, "该排班已截止挂号");
@@ -769,10 +915,10 @@ public class RegisterPanel extends JPanel {
         }
 
         BigDecimal confirmedFee = feeOverride == null ? currentFee : feeOverride;
-        String message = "确认为以下患者办理挂号？\n"
+        String message = (patientMode ? "请确认本次预约信息\n" : "确认为以下患者办理挂号？\n")
                 + "患者：" + value(currentPatient.getPatientName())
-                + (currentPatient.getIdCard() == null ? "" : "（" + currentPatient.getIdCard() + "）") + "\n"
-                + "医生：" + (doctor == null ? "" : doctor.label) + "\n"
+                + (patientMode || currentPatient.getIdCard() == null ? "" : "（" + currentPatient.getIdCard() + "）") + "\n"
+                + "医生：" + ticketDoctor.getText() + "\n"
                 + "就诊：" + format(date) + " " + period + " · " + selectedSlot.label + "\n"
                 + "挂号费：" + (confirmedFee == null ? "—" : money(confirmedFee)) + " 元";
         if (!UiUtil.confirm(this, message)) return;
@@ -785,21 +931,25 @@ public class RegisterPanel extends JPanel {
         final BigDecimal finalOverride = feeOverride;
         final String finalReason = adjustmentReason;
 
-        AsyncRunner.run(this, submitStatus, "正在原子占号并生成挂号单…",
+        AsyncRunner.run(this, submitStatus, "正在提交挂号…",
                 () -> registrationService.register(patientId, bookedSlot.slotId, operatorId, finalOverride, finalReason),
                 regId -> {
                     submitStatus.setText("挂号成功（#" + regId + "）");
-                    offerImmediateCharge(regId, patientName, bookedSlot.label, confirmedFee, operatorId);
-                    reloadSlotsAsync();
-                    regPagination.resetToFirstPage();
-                    reloadRegs(1, regPagination.getPageSize());
+                    if (patientMode) {
+                        UiUtil.info(this, "挂号成功，单号 #" + regId + "。请在「我的挂号」中完成模拟缴费。");
+                        showRecords();
+                    } else {
+                        offerImmediateCharge(regId, patientName, bookedSlot.label, confirmedFee, operatorId);
+                        regPagination.resetToFirstPage();
+                    }
                 },
                 () -> {
                     submitting = false;
                     registerButton.setText("确认挂号");
-                    reloadSlotsAsync();
+                    if (!patientMode || isShowing()) reloadSlotsAsync();
+                    else clearSlots();
                 },
-                registerButton, deptCombo, doctorCombo, dateSpinner, periodCombo, refreshSlotsButton);
+                registerButton, deptCombo, doctorCombo, sessions, dateSpinner, periodCombo, refreshSlotsButton);
     }
 
     private void offerImmediateCharge(int regId, String patientName, String slotLabel,
@@ -834,6 +984,7 @@ public class RegisterPanel extends JPanel {
     }
 
     private void reloadRegs(int page, int pageSize) {
+        if (patientMode) return;
         LocalDate from = queryFromSpinner.getLocalDate();
         LocalDate to = queryToSpinner.getLocalDate();
         if (from.isAfter(to)) {
@@ -910,6 +1061,11 @@ public class RegisterPanel extends JPanel {
     }
     private static String value(String text) { return text == null ? "" : text; }
 
+    private record SessionItem(BookableSchedule schedule) {
+        @Override public String toString() {
+            return format(schedule.date()) + " " + schedule.period() + " · " + schedule.doctorName() + "（" + schedule.title() + "）";
+        }
+    }
     private record DeptItem(int deptId, String deptName) {
         @Override public String toString() { return deptName; }
     }

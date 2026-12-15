@@ -1,7 +1,5 @@
 package hospital.ui.common;
 
-import com.formdev.flatlaf.themes.FlatMacDarkLaf;
-import com.formdev.flatlaf.themes.FlatMacLightLaf;
 import javax.swing.*;
 import javax.swing.border.Border;
 import javax.swing.plaf.ColorUIResource;
@@ -19,7 +17,6 @@ import java.awt.Graphics2D;
 import java.awt.GraphicsEnvironment;
 import java.awt.Insets;
 import java.awt.RenderingHints;
-import java.awt.Window;
 import java.awt.geom.RoundRectangle2D;
 import java.util.ArrayList;
 import java.util.Enumeration;
@@ -78,39 +75,21 @@ public final class UiTheme {
 
     private static String fontFamily;
     private static String numberFamily;
-    private static boolean darkMode;
 
     private UiTheme() {
     }
 
-    public static boolean isDark() { return darkMode; }
-    public static Color bg() { return darkMode ? new Color(0x0B1120) : BACKGROUND; }
-    public static Color surface() { return darkMode ? new Color(0x162032) : SURFACE; }
-    public static Color surfaceTint() { return darkMode ? new Color(0x1E293B) : SURFACE_TINT; }
-    public static Color borderColor() { return darkMode ? new Color(0x283548) : BORDER; }
-    public static Color dividerColor() { return darkMode ? new Color(0x1E293B) : DIVIDER; }
-    public static Color hoverRow() { return darkMode ? new Color(0x1E2D45) : HOVER_ROW; }
-    public static Color tableHeaderBg() { return darkMode ? new Color(0x1A2538) : TABLE_HEADER_BG; }
-    public static Color textPrimary() { return darkMode ? new Color(0xF1F5F9) : TEXT_PRIMARY; }
-    public static Color textMuted() { return darkMode ? new Color(0x94A3B8) : TEXT_MUTED; }
-    public static Color textTertiary() { return darkMode ? new Color(0x64748B) : TEXT_TERTIARY; }
-    public static Color primarySoft() { return darkMode ? new Color(0x1E3A5F) : PRIMARY_SOFT; }
-
-    /** 一键热切换 FlatMac 浅色 / 暗黑模式，并刷新全部窗口组件树。 */
-    public static void toggleDarkMode(Window anchor) {
-        darkMode = !darkMode;
-        if (darkMode) {
-            FlatMacDarkLaf.setup();
-        } else {
-            FlatMacLightLaf.setup();
-        }
-        apply();
-        for (Window w : Window.getWindows()) {
-            SwingUtilities.updateComponentTreeUI(w);
-            w.repaint();
-        }
-        if (anchor != null) anchor.repaint();
-    }
+    public static Color bg() { return BACKGROUND; }
+    public static Color surface() { return SURFACE; }
+    public static Color surfaceTint() { return SURFACE_TINT; }
+    public static Color borderColor() { return BORDER; }
+    public static Color dividerColor() { return DIVIDER; }
+    public static Color hoverRow() { return HOVER_ROW; }
+    public static Color tableHeaderBg() { return TABLE_HEADER_BG; }
+    public static Color textPrimary() { return TEXT_PRIMARY; }
+    public static Color textMuted() { return TEXT_MUTED; }
+    public static Color textTertiary() { return TEXT_TERTIARY; }
+    public static Color primarySoft() { return PRIMARY_SOFT; }
 
     public static void apply() {
         applyGlobalFont();
@@ -123,9 +102,9 @@ public final class UiTheme {
         UIManager.put("Panel.background", color(surf));
         UIManager.put("Label.foreground", color(txt));
         UIManager.put("Viewport.background", color(surf));
-        UIManager.put("TitlePane.background", color(darkMode ? new Color(0x0F172A) : SURFACE));
+        UIManager.put("TitlePane.background", color(SURFACE));
         UIManager.put("TitlePane.foreground", color(txt));
-        UIManager.put("TitlePane.inactiveBackground", color(darkMode ? new Color(0x0F172A) : SURFACE));
+        UIManager.put("TitlePane.inactiveBackground", color(SURFACE));
         UIManager.put("TitlePane.borderColor", color(bdr));
 
         // 圆角与现代焦点环
@@ -139,18 +118,18 @@ public final class UiTheme {
         UIManager.put("Component.innerFocusWidth", 0);
         UIManager.put("Component.minimumHeight", 34);
         UIManager.put("Component.accentColor", color(PRIMARY));
-        UIManager.put("Component.borderColor", color(darkMode ? new Color(0x334155) : CONTROL_BORDER));
+        UIManager.put("Component.borderColor", color(CONTROL_BORDER));
         UIManager.put("Component.disabledBorderColor", color(div));
         UIManager.put("Component.focusedBorderColor", color(PRIMARY));
-        UIManager.put("Component.focusColor", color(darkMode ? new Color(0x1D4ED8) : new Color(0xBFDBFE)));
+        UIManager.put("Component.focusColor", color(new Color(0xBFDBFE)));
 
         // 按钮
         UIManager.put("Button.background", color(surf));
         UIManager.put("Button.foreground", color(txt));
-        UIManager.put("Button.borderColor", color(darkMode ? new Color(0x334155) : CONTROL_BORDER));
+        UIManager.put("Button.borderColor", color(CONTROL_BORDER));
         UIManager.put("Button.hoverBorderColor", color(new Color(0x60A5FA)));
         UIManager.put("Button.hoverBackground", color(soft));
-        UIManager.put("Button.pressedBackground", color(darkMode ? new Color(0x1E40AF) : new Color(0xDBEAFE)));
+        UIManager.put("Button.pressedBackground", color(new Color(0xDBEAFE)));
         UIManager.put("Button.focusedBorderColor", color(PRIMARY));
         UIManager.put("Button.margin", new Insets(7, 15, 7, 15));
         UIManager.put("Button.minimumWidth", 68);
@@ -160,7 +139,7 @@ public final class UiTheme {
         UIManager.put("Button.default.hoverBackground", color(PRIMARY_DARK));
         UIManager.put("Button.default.focusColor", color(new Color(0xBFDBFE)));
         UIManager.put("Button.toolbar.hoverBackground", color(soft));
-        UIManager.put("Button.toolbar.pressedBackground", color(darkMode ? new Color(0x1E40AF) : new Color(0xDBEAFE)));
+        UIManager.put("Button.toolbar.pressedBackground", color(new Color(0xDBEAFE)));
 
         // 输入框
         UIManager.put("TextField.margin", new Insets(6, 11, 6, 11));
@@ -193,7 +172,7 @@ public final class UiTheme {
         UIManager.put("TabbedPane.inactiveUnderlineColor", color(bdr));
         UIManager.put("TabbedPane.selectedBackground", color(soft));
         UIManager.put("TabbedPane.hoverColor", color(surfaceTint()));
-        UIManager.put("TabbedPane.selectedForeground", color(darkMode ? new Color(0x60A5FA) : PRIMARY));
+        UIManager.put("TabbedPane.selectedForeground", color(PRIMARY));
         UIManager.put("TabbedPane.foreground", color(muted));
         UIManager.put("TabbedPane.tabHeight", 40);
         UIManager.put("TabbedPane.tabArc", 10);
@@ -214,8 +193,8 @@ public final class UiTheme {
         UIManager.put("ScrollBar.width", 8);
         UIManager.put("ScrollBar.thumbArc", 999);
         UIManager.put("ScrollBar.thumbInsets", new Insets(2, 2, 2, 2));
-        UIManager.put("ScrollBar.thumb", color(darkMode ? new Color(0x334155) : new Color(0xCBD5E1)));
-        UIManager.put("ScrollBar.hoverThumbColor", color(darkMode ? new Color(0x475569) : new Color(0x94A3B8)));
+        UIManager.put("ScrollBar.thumb", color(new Color(0xCBD5E1)));
+        UIManager.put("ScrollBar.hoverThumbColor", color(new Color(0x94A3B8)));
         UIManager.put("ScrollBar.track", color(surf));
         UIManager.put("ScrollBar.showButtons", Boolean.FALSE);
         UIManager.put("ScrollPane.border", BorderFactory.createEmptyBorder());
@@ -223,7 +202,7 @@ public final class UiTheme {
         UIManager.put("SplitPane.background", color(bg()));
     }
 
-    /** 悬浮 Bento 卡片：自动适配浅色/暗黑模式。 */
+    /** 悬浮 Bento 卡片。 */
     public static JPanel card(int padding) {
         return card(padding, RADIUS_CARD);
     }
@@ -236,14 +215,12 @@ public final class UiTheme {
                 Graphics2D g = (Graphics2D) graphics.create();
                 g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
                 int w = getWidth(), h = getHeight();
-                if (!darkMode) {
-                    for (int i = shadow; i >= 1; i--) {
-                        int alpha = (shadow - i + 1) * 4;
-                        g.setColor(new Color(15, 23, 42, alpha));
-                        g.fill(new RoundRectangle2D.Double(shadow - i, shadow - i + 2,
-                                w - 2 * (shadow - i) - 1, h - 2 * (shadow - i) - 2,
-                                radius + i, radius + i));
-                    }
+                for (int i = shadow; i >= 1; i--) {
+                    int alpha = (shadow - i + 1) * 4;
+                    g.setColor(new Color(15, 23, 42, alpha));
+                    g.fill(new RoundRectangle2D.Double(shadow - i, shadow - i + 2,
+                            w - 2 * (shadow - i) - 1, h - 2 * (shadow - i) - 2,
+                            radius + i, radius + i));
                 }
                 g.setColor(surface());
                 g.fill(new RoundRectangle2D.Double(shadow, shadow - 1,
@@ -260,7 +237,7 @@ public final class UiTheme {
         return panel;
     }
 
-    /** 圆角工具栏容器，自动适配浅色/暗黑模式。 */
+    /** 圆角工具栏容器。 */
     public static JPanel toolbarSurface(JPanel inner) {
         JPanel wrap = new JPanel(new BorderLayout()) {
             @Override
@@ -344,7 +321,7 @@ public final class UiTheme {
     }
 
     private static final Set<String> PRIMARY_ACTIONS = Set.of("统计", "确认挂号", "确认就诊", "标记已就诊",
-            "生成排班", "收费", "办理收费", "确定", "保存", "确定生成", "提交注册", "确认修改", "验证并保存", "新增", "新建患者", "新增用户");
+            "生成排班", "收费", "办理收费", "确定", "保存", "确定生成", "注册并建档", "模拟缴费", "确认修改", "验证并保存", "新增", "新建患者", "新增用户");
     private static final Set<String> SOFT_ACCENT_ACTIONS = Set.of("查询", "查看号源", "单据明细", "导出 CSV", "停诊待处理", "测试连接");
     private static final Set<String> DANGER_ACTIONS = Set.of("退号", "办理退号", "停诊", "办理停诊", "删除", "禁用");
 

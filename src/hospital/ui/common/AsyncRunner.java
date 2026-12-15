@@ -84,6 +84,11 @@ public final class AsyncRunner {
     public static final class SerialLoader {
         private final AtomicLong sequence = new AtomicLong();
 
+        /** 当前选择已清空时，让仍在途的旧结果失效。 */
+        public void invalidate() {
+            sequence.incrementAndGet();
+        }
+
         public <T> void load(Component owner, Runnable onStart, Supplier<T> task,
                              Consumer<T> onSuccess, Consumer<Throwable> onError) {
             long token = sequence.incrementAndGet();

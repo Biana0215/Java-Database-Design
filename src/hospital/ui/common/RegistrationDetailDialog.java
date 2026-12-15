@@ -74,8 +74,9 @@ public final class RegistrationDetailDialog extends JDialog {
         setSize(560, 500);
         setLocationRelativeTo(parent);
 
+        int userId = hospital.ui.Session.getCurrentUser().getUserId();
         AsyncRunner.run(this, statusLabel, "正在查询挂号单 #" + regId + " 最新信息…",
-                () -> new RegistrationService().get(regId),
+                () -> new RegistrationService().getForUser(regId, userId),
                 this::renderDetails);
     }
 

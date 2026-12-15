@@ -286,7 +286,7 @@ public final class OverviewPanel extends JPanel {
         reload.addActionListener(e -> refresh());
         right.add(reload);
         JButton all = linkButton("查看全部 →");
-        all.addActionListener(e -> navigate.accept("挂号"));
+        all.addActionListener(e -> navigate.accept("挂号单记录"));
         right.add(all);
         card.add(cardHeading("今日最近挂号", right), BorderLayout.NORTH);
 

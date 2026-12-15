@@ -49,13 +49,14 @@ public class ChargeService {
 
         try {
             return DBUtil.inTransaction(conn -> {
-                AuthGuard.requireRegistrationOperator(conn, operatorId);
+                var operator = AuthGuard.requireBookingOperator(conn, operatorId);
 
                 // 先定位号源与排班，再统一以 schedule 行锁串行化排班级并发
                 Registration initial = registrationDao.findById(conn, regId);
                 if (initial == null) {
                     throw new BusinessException("挂号单不存在");
                 }
+                AuthGuard.requirePatientAccess(operator, initial.getPatientId());
                 Slot slot = slotDao.findById(conn, initial.getSlotId());
                 if (slot == null) {
                     throw new BusinessException("号源或排班不存在");
@@ -73,6 +74,7 @@ public class ChargeService {
                 if (lockedReg == null) {
                     throw new BusinessException("挂号单不存在");
                 }
+                AuthGuard.requirePatientAccess(operator, lockedReg.getPatientId());
                 String status = lockedReg.getStatus();
                 if (!"已挂号".equals(status) && !"已就诊".equals(status)) {
                     throw new BusinessException("该挂号单状态为“" + statusText(status) + "”，不能收费");

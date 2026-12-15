@@ -2,25 +2,20 @@
 
 《软件系统综合设计》课程设计 · 4 人小组 · 2 周开发周期
 
-面向医院门诊的 Java 桌面应用。挂号员为患者建档、可视化选号和收费，医生查看本人排班并确认就诊，管理员负责排班、停诊处理与门诊统计。系统保留退号和退费记录，支持在同一号源上重新挂号，并兼容 openGauss 与 MySQL 8.4 双库。
+患者可以注册账号、选择可预约的医生排班和号源，在「我的挂号」中模拟缴费或退号。医生在「门诊接诊」查看本人排班并确认就诊。管理员维护账号、排班和统计报表。系统保留院内代办流程和历史单据。
 
-**JDK 25** · **Swing + FlatLaf 3.8（FlatMac 主题）** · **JDBC** · **openGauss / MySQL 8.4**
+**JDK 26** · **Swing + FlatLaf 3.8（FlatMac 浅色主题）** · **JDBC** · **openGauss / MySQL 8.4**
 
 [快速开始](#快速开始) · [演示账号](#演示账号) · [功能与权限](#功能与权限) · [数据库脚本](#数据库脚本) · [开发与验收](#开发与验收)
 
-![管理员门诊概览：今日挂号、出诊号源、退号笔数、净收入、科室热度与最近挂号](docs/images/overview.png)
+![患者端预约挂号，按科室选择有余号的排班](docs/images/patient.png)
 
 <details>
-<summary>查看登录页与双库切换入口</summary>
+<summary>查看登录页、管理员概览与用户管理</summary>
 
-![门诊工作站登录页，支持 openGauss / MySQL 8.4 切换、显示密码及申请挂号员账号](docs/images/login.png)
-
-</details>
-
-<details>
-<summary>查看窗口挂号工作台（可视化选号与实时确认凭条）</summary>
-
-![双栏挂号工作台，支持患者检索、可视化号源矩阵点选与右侧实时确认凭条](docs/images/register.png)
+![登录与患者注册入口](docs/images/login.png)
+![管理员门诊概览](docs/images/overview.png)
+![管理员可修改账号角色和关联档案](docs/images/users.png)
 
 </details>
 
@@ -30,29 +25,29 @@
 
 用 IntelliJ IDEA 打开仓库根目录。项目不使用 Maven 或 Gradle，依赖已随仓库提供。
 
-1. 在 **File → Project Structure** 中选择 **JDK 25**（最低 JDK 21；JDK 17 缺少 `List.getFirst` 无法编译），项目编码使用 UTF-8。
+1. 在 **File → Project Structure** 中选择 **JDK 26**（最低 JDK 21；JDK 17 缺少 `List.getFirst` 无法编译），项目编码使用 UTF-8。
 2. 将 `src/` 标记为 **Sources Root**，在 **Libraries** 中将 [lib/](lib/) 下的 `flatlaf-3.8.jar`、`opengauss-jdbc-5.1.0-og.jar` 和 `mysql-connector-j-8.4.0.jar` 添加到当前模块。
 3. 将运行配置的工作目录设为仓库根目录，主类为 [`hospital.App`](src/hospital/App.java)。
 
 ### 2. 连接共享数据库（openGauss / MySQL）
 
-**组员接入已初始化的云端共享库时，不需要安装本地数据库，也不需要执行任何建表或造数脚本。** 默认团队共享 **openGauss**；云端 openGauss 与 MySQL 8.4 为两个独立库、互不同步，团队联调与演示建议统一使用 openGauss。
+组员接入已升级的共享库后可直接运行。**旧版 v1.2 数据库**由维护者按[数据库脚本](#数据库脚本)执行一次对应的 07 增量升级。已含 `sys_user.patient_id` 的库不用重复执行。openGauss 与 MySQL 8.4 是两个独立库，数据互不同步。
 
-将组内私发的 `db.properties`（默认 openGauss）放入仓库根目录，或复制 [config/db.properties.template](config/db.properties.template) 为 `db.properties` 并填写真实主机、端口、账号与密码；如需同时在登录页切换 MySQL 8.4，同步复制 [config/db-mysql.properties.template](config/db-mysql.properties.template) 为 `db-mysql.properties`。数据库密码与下方的系统登录密码不同。真实配置已由 `.gitignore` 忽略，**严禁提交到仓库或打入公开压缩包**。
+首次运行时，将组内提供的 `db.properties` 放在项目根目录，或按下表复制模板并填写 `url`、`user`、`password`。程序也兼容 `src/db.properties`。登录页只提供登录和患者注册，日常连接配置由内置 `admin` 登录后管理。请勿将真实配置提交到 Git 或打入公开压缩包。
 
 | 配置项 | openGauss（默认共享库） | MySQL 8.4（独立兼容库） |
 |---|---|---|
 | 配置文件 | `db.properties`（模板：[db.properties.template](config/db.properties.template)） | `db-mysql.properties`（模板：[db-mysql.properties.template](config/db-mysql.properties.template)） |
 | 驱动类 | `org.opengauss.Driver` | `com.mysql.cj.jdbc.Driver` |
-| JDBC 地址格式 | `jdbc:opengauss://主机:端口/hospital?sslmode=require` | `jdbc:mysql://主机:端口/hospital?useSSL=true&sslMode=REQUIRED&serverTimezone=Asia/Shanghai` |
-| 读取顺序 | 工作目录的 `db.properties` → `src/db.properties` → classpath 中的 `/db.properties`，使用第一个找到的文件 | 同目录存在 `db-mysql.properties` 时，登录页自动出现数据源切换入口 |
+| JDBC 地址格式 | `jdbc:opengauss://主机:端口/hospital?sslmode=require` | `jdbc:mysql://主机:端口/hospital?sslMode=REQUIRED&serverTimezone=Asia/Shanghai` |
+| 启动配置 | 根目录 `db.properties` → `src/db.properties` → classpath `/db.properties` | 可选用 `-Dhospital.config=db-mysql.properties` 指定已准备好的文件，或使用发行包的 MySQL 启动脚本 |
 
 - **共享联调注意**：若云端服务器开启了安全组/防火墙白名单，需放行组员访问对应数据库端口；使用本机全局代理或 TUN 模式连接云端 MySQL 出现超时时，可关闭代理或在配置中绑定本机直连网卡（见模板说明）。
 - **TLS 证书校验**：演示模式可使用 `sslmode=require` / `sslMode=REQUIRED` 加密传输；需要校验服务端证书身份时，按模板改用 `verify-ca` / `verify-full` 并指定 `sslrootcert`。
 
 ### 3. 启动与试用
 
-在 IDEA 运行 `hospital.App`，在登录页确认已选 `openGauss（共享）`，用 `admin` 登录查看「门诊概览」。要演示一笔完整业务，可用 `guahao` 在挂号工作台选择患者、点选明天排班的空闲号源完成挂号，收费后退号，再换一位患者挂回同一号码。完整演示步骤与双库验收说明见 [使用与演示指南](docs/使用与演示指南.md) 和 [演示与实库验收](docs/08_演示与实库验收.md)。
+运行 `hospital.App`，点击「注册患者账号」填写用户名、密码、就诊人姓名和电话。登录后，选择科室、可预约排班和号源，确认后进入「我的挂号」。选中单据即可模拟缴费，填写原因后可退号。课程演示不涉及真实资金。已有患者档案请由管理员核验后绑定。详见[使用与演示指南](docs/使用与演示指南.md)。
 
 <details>
 <summary>不使用 IDEA：用 Windows PowerShell 编译运行或构建零凭据组员包</summary>
@@ -75,15 +70,16 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 ## 演示账号
 
-下表为初始化脚本创建的教学账号，**初始密码均为 `123456`**。修改后以当前库为准。账号密码以 SHA-256 摘要保存在 `sys_user.pwd_hash`。
+初始化脚本创建 4 个院内教学账号，**初始密码均为 `123456`**。患者自行设置密码。修改后以当前库为准。账号密码以 SHA-256 摘要保存在 `sys_user.pwd_hash`。
 
 | 角色 | 用户名 | 侧栏入口 |
 |---|---|---|
-| 管理员 | `admin` | 门诊概览 + 16 个业务入口，共 17 项 |
-| 挂号员 | `guahao`、`guahao2` | 患者管理、挂号、退号、收费、日结汇总 |
-| 医生 | `doctor1`（张明远） | 今日挂号、就诊确认，仅处理本人排班 |
+| 患者 | 首次使用自行注册，无预设患者账号 | 预约挂号、我的挂号，共 2 项 |
+| 管理员 | `admin` | 门诊概览、4 项基础资料、2 项排班号源、4 项挂号收费、统计报表，共 12 项 |
+| 医生 | `doctor1`（张明远） | 门诊接诊，查看本人队列并确认就诊 |
+| 院内代办 | `guahao`、`guahao2` | 患者管理、挂号、退号、收费、日结汇总，共 5 项 |
 
-管理员可以看到医生工作菜单，但不能代替医生确认就诊。演示医生操作时请切换到 `doctor1`。
+原「挂号员」账号沿用数据库角色值，界面显示为「院内代办」。四种统计汇总为「统计报表」页的四个标签。医生接诊仅对医生账号开放。
 
 ## 功能与权限
 
@@ -100,14 +96,14 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 ### 账号、数据源与本机设置
 
-- **登录前切换数据源**：工作目录同时存在 `db.properties` 与 `db-mysql.properties` 时，登录页顶部显示分段切换栏，支持登录前一键切换 openGauss / MySQL 8.4 并异步清理旧连接池。
-- **申请账号**：登录页点击「申请注册账号」。用户名不超过 30 个 UTF-8 字节，密码至少 6 位，需输入两次。新账号默认为停用的挂号员，管理员在「用户管理 → 刷新」中核实后选中并启用。医生账号由管理员创建并关联医生。
-- **修改密码**：登录后点击右上角「修改密码」，输入当前密码和两次新密码。新密码至少 6 位，且不能与当前密码相同。成功后自动退出，需重新登录。管理员还可在「用户管理」重置他人密码。
-- **数据库配置**：仅用户名为 `admin` 且处于启用状态的管理员可见。可「测试连接」或「验证并保存」；更改地址或数据库用户名时，必须重新输入数据库密码。保存只修改本机配置，不迁移数据。若原配置错误导致无法登录，请手动修正本地文件。
+- **患者注册**时用户名上限为 30 个 UTF-8 字节，密码至少 6 位。系统在同一事务中创建档案与已启用的患者账号。证件号选填，已建档的证件号不能自动绑定。患者只能查看和操作本人档案下的挂号单。
+- **管理员绑定已有档案**时，先在「患者管理」核验就诊人及档案编号，再进入「用户管理 → 新增用户」或选中账号点击「修改角色」，选择「患者」并核对姓名和编号。每份档案限绑一个账号，医生角色必须关联医生。切换角色会解除旧关联，保留历史单据。内置 `admin` 和当前登录账号的角色受保护，修改后请目标用户重新登录。
+- **修改密码**：登录后点击右上角「修改密码」，输入当前密码和两次新密码。新密码至少 6 位，且不能与当前密码相同。成功后自动退出，需重新登录。管理员还可在「用户管理」重置其他账号的密码。内置 `admin` 只能通过「修改密码」验证当前密码后改密。
+- **数据库配置**：仅用户名为 `admin` 且处于启用状态的管理员可见。可「测试连接」或「验证并保存」；更改地址或数据库用户名时，必须重新输入数据库密码。保存只修改本机配置，重启后生效。两库数据不会自动迁移。若原配置错误导致无法登录，请手动修正本地文件。
 
 ### 课程功能清单
 
-下表沿用 [需求一页纸](docs/01_需求一页纸.md) 的 22 个功能编号。概览、双库切换、分页检索与账号扩展不另行编号。
+下表沿用 [需求一页纸](docs/01_需求一页纸.md) 的 22 个功能编号。概览、患者自助预约、分页检索与账号扩展不另行编号。
 
 | 模块 | 功能 |
 |---|---|
@@ -130,13 +126,14 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 |---|---|
 | 新建或重置 openGauss 独立演示库 | [01 建表](sql/01_schema.sql) → [02 初始化演示数据](sql/02_data.sql) → [04 核对](sql/04_verify.sql) |
 | 新建或重置 MySQL 8.4 独立演示库 | [01 MySQL 建表](sql/01_schema_mysql.sql) → [02 MySQL 初始化数据](sql/02_data_mysql.sql) |
-| 从 openGauss v1.0 保留数据升级 | [03 升至 v1.1](sql/03_upgrade.sql) → [05 升至 v1.2](sql/05_upgrade_v1_2.sql) → [04 核对](sql/04_verify.sql) |
-| 从 openGauss v1.1 保留数据升级 | [05 升至 v1.2](sql/05_upgrade_v1_2.sql) → [04 核对](sql/04_verify.sql) |
-| 已有共享库（v1.2） | 无需执行任何初始化脚本；可用 [04 核对](sql/04_verify.sql) 只读检查数据一致性 |
+| 从 openGauss v1.0 保留数据升级 | [03 升至 v1.1](sql/03_upgrade.sql) → [05 升至 v1.2](sql/05_upgrade_v1_2.sql) → [07 患者账号](sql/07_upgrade_patient_accounts.sql) → [04 核对](sql/04_verify.sql) |
+| 从 openGauss v1.1 保留数据升级 | [05 升至 v1.2](sql/05_upgrade_v1_2.sql) → [07 患者账号](sql/07_upgrade_patient_accounts.sql) → [04 核对](sql/04_verify.sql) |
+| 已有 openGauss v1.2 库 | 执行一次 [07 患者账号升级](sql/07_upgrade_patient_accounts.sql)，再用 [04 核对](sql/04_verify.sql) 检查一致性 |
+| 已有 MySQL 8.4 v1.2 库 | 执行一次 [07 MySQL 患者账号升级](sql/07_upgrade_patient_accounts_mysql.sql)，DDL 自动提交 |
 | 演示数据日期已过 | 仅在已导入 02 的 v1.2 教学演示库执行 [06 补充演示数据](sql/06_demo_refresh.sql) → [04 核对](sql/04_verify.sql) |
 
 - **初始化**：02 按数据库当天造数，包含 10 个科室、40 位医生、300 位患者、60 个排班、1,800 个号源、1,000 张挂号单及对应收费记录、4 个账号。
-- **升级**：先退出旧客户端并备份，使用 [upgrade_baseline.sql](tools/验收/upgrade_baseline.sql) 对比升级前后的行数与金额。03、05 是一次性脚本，不要在新库重复执行。04 的四项 `failures` 均应为 0。
+- **升级**：先退出旧客户端并备份，使用 [upgrade_baseline.sql](tools/验收/upgrade_baseline.sql) 对比升级前后的行数与金额。03、05、07 是一次性脚本，不要在新库重复执行。04 的四项 `failures` 均应为 0。
 - **补数据**：06 只补数据库今天、明天、后天缺失的示例排班，并为新增排班生成号源和示例单据，不覆盖已有排班。用 [demo_lookup.sql](tools/验收/demo_lookup.sql) 查找可演示的单据和号码。
 
 ## 关键业务规则
@@ -189,4 +186,4 @@ tools/              只读云端校验（ReadOnlyCloudVerify）、隔离库双�
 | 排查连接与运行问题 | [JDBC 环境验证](tools/环境验证/README.md) |
 | 准备答辩或双库回归测试 | [验收用例](docs/07_验收用例.md) · [演示与实库验收](docs/08_演示与实库验收.md) · [双库验收程序](tools/DualDbAcceptance.java) |
 
-**项目边界**：桌面客户端直连数据库，无独立应用服务器。患者管理与挂号单列表已支持关键词检索与分页查询；其余低频字典表保持整表检索。不提供患者自助端、在线支付、电子病历或药品库存管理。仅用于课程演示和模拟数据，不用于真实医疗服务。
+**项目边界**：桌面客户端直连数据库，无独立应用服务器。患者管理与挂号单列表已支持关键词检索与分页查询；其余低频字典表保持整表检索。患者自助操作使用同一个桌面客户端。未接入真实支付、电子病历或药品库存管理。仅用于课程演示和模拟数据，不用于真实医疗服务。
